@@ -1,27 +1,24 @@
 #!/usr/bin/env python3
 """
-Process Network Monitor v4
-Tracks TCP, UDP and system-wide DNS cache context for a selected process.
-Requirements: Python 3.8+, psutil (pip install psutil)
-Run as Administrator for full visibility.
+Connection Monitor v5
+Shows TCP connection attempts of the selected processes and their state.
 
-Honest scope of what this tool can see:
-  * TCP: IPv4, ESTABLISHED only, one snapshot per interval.
-  * UDP: local IPv4 endpoints for the tracked processes; the remote peer is unknown.
-  * DNS: the system client cache is shared by every program on the machine. DNS lines
-    are context, not proof of which process made the request.
-  * Names next to addresses come from that cache or from a reverse lookup, so they are
-    a guess, not the host name the program actually asked for.
+Requirements: Python 3.8+, psutil (pip install psutil)
+Run as Administrator for sockets of other users' processes.
+
+What this tool can and cannot see:
+  * TCP only, IPv4, states ESTABLISHED and SYN_SENT, one snapshot per interval.
+  * The requested target (domain, URL, host from the application settings) is not part
+    of the socket data. A line shows the local socket and the address it talks to.
+  * A refused or timed-out attempt leaves no socket behind, so a missing line is not a
+    proof that nothing was tried.
+  * "connected" means the TCP connection is established. Login, the request and the
+    server answer are not observed.
 """
 import ctypes
 import ctypes.wintypes as wintypes
-import ipaddress
-import json
 import math
 import queue
-import re
-import socket
-import struct
 import subprocess
 import threading
 import time
@@ -32,54 +29,39 @@ from tkinter import filedialog, messagebox, scrolledtext, ttk
 
 import psutil
 
-VERSION = "4.0"
-APP_TITLE = "Process Network Monitor v" + VERSION
+VERSION = "5.0"
+APP_TITLE = "Connection Monitor v" + VERSION
 
 # Settings and safety limits.
 MIN_INTERVAL = 0.5
 MAX_INTERVAL = 60.0
 DEFAULT_INTERVAL = 1.0
-DNS_REFRESH_SECONDS = 5.0
-DNS_TIMEOUT_SECONDS = 10
 NETSTAT_TIMEOUT_SECONDS = 5
-NSLOOKUP_TIMEOUT_SECONDS = 3
-MAX_LOOKUPS_PER_CYCLE = 4
-MAX_OBSERVATIONS = 20000
-MAX_IP_MAP = 5000
+MAX_SOCKETS = 20000
 MAX_EVENTS = 20000
 MAX_LOG_LINES = 20000
 DRAIN_INTERVAL_MS = 150
 
-ERROR_INSUFFICIENT_BUFFER = 122
-AF_INET = 2
-UDP_TABLE_OWNER_PID = 1
+# Only these states show an outgoing attempt worth reporting.
+STATE_LABELS = {
+    "ESTABLISHED": "connected",
+    "SYN_SENT": "attempting",
+}
 
 LIMITATIONS = (
-    "TCP: IPv4, state ESTABLISHED, snapshots only - shorter connections are missed.",
-    "TCP rows show local socket -> remote peer; a repeated remote peer is a new socket, not a duplicate line.",
-    "UDP: local IPv4 endpoints only - remote peer, QUIC/HTTP3 targets and volumes are invisible.",
-    "DNS: the system client cache is shared by all programs; it is context, not process attribution.",
-    "Names next to addresses are guessed from that cache or a reverse lookup, not the requested host.",
+    "TCP only: IPv4, states ESTABLISHED and SYN_SENT, one snapshot per interval.",
+    "The requested target (domain, URL, host from the application) is not in socket data; "
+    "a line shows the local socket and the address it connects to.",
+    "A refused or timed-out attempt leaves no socket, so a missing line is not proof that nothing was tried.",
+    "connected means the TCP connection is established; login, the request and the server answer are not observed.",
 )
-
-IPV4_RE = re.compile(r"^\d{1,3}(?:\.\d{1,3}){3}$")
-# RFC 2544 benchmarking block: TUN adapters of VPN/proxy clients usually answer from it,
-# so these "remote" addresses are the tunnel, not the real peer.
-TUNNEL_NETWORK = ipaddress.ip_network("198.18.0.0/15")
-
-
-def is_tunnel_address(address):
-    try:
-        return ipaddress.ip_address((address or "").strip()) in TUNNEL_NETWORK
-    except ValueError:
-        return False
 
 
 class CollectorError(RuntimeError):
     """A data source failed. An empty snapshot and a failure are different states."""
 
 
-# ─── process helpers ─────────────────────────────────────────────────────────
+# ─── helpers ─────────────────────────────────────────────────────────────────
 
 
 def _stamp():
@@ -174,74 +156,32 @@ def find_pids_by_name(needle, rows=None):
     }
 
 
-# ─── observation keys ────────────────────────────────────────────────────────
-
-
 def tcp_key(pid, local, remote_ip, remote_port):
     return "TCP|%s|%s|%s:%s" % (pid, local, remote_ip, remote_port)
 
 
-def udp_key(pid, local_addr, local_port):
-    return "UDP|%s|%s:%s" % (pid, local_addr, local_port)
-
-
-# ─── external process runner ─────────────────────────────────────────────────
-
-
-def _run_capture_bytes(args, timeout):
-    """Run a tool with a hard timeout and return (code, stdout_bytes, stderr_bytes)."""
-    try:
-        completed = subprocess.run(
-            args,
-            capture_output=True,
-            timeout=timeout,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
-    except FileNotFoundError as exc:
-        raise CollectorError("%s not found" % args[0]) from exc
-    except subprocess.TimeoutExpired as exc:
-        raise CollectorError("%s timed out after %ss" % (args[0], timeout)) from exc
-    except OSError as exc:
-        raise CollectorError("%s failed: %s" % (args[0], exc)) from exc
-    return completed.returncode, completed.stdout, completed.stderr
-
-
-def _run_capture(args, timeout, encoding="oem"):
-    """Same as _run_capture_bytes but decoded to text."""
-    code, stdout, stderr = _run_capture_bytes(args, timeout)
-    return (
-        code,
-        stdout.decode(encoding, errors="replace"),
-        stderr.decode(encoding, errors="replace").strip(),
-    )
-
-
-def _failure_detail(code, err):
-    detail = err[:200] if err else ""
-    return ("code %s" % code) + (": " + detail if detail else "")
-
-
-# ─── TCP: netstat snapshot ───────────────────────────────────────────────────
+# ─── TCP snapshot ────────────────────────────────────────────────────────────
 
 
 def parse_netstat_table(text):
-    """ESTABLISHED IPv4 TCP rows -> list of dicts."""
+    """Outgoing TCP rows in a reportable state, with their state kept."""
     connections = []
     for line in (text or "").splitlines():
         parts = line.split()
         if len(parts) < 5 or parts[0].upper() != "TCP":
             continue
-        local, remote, state, pid_text = parts[1], parts[2], parts[3], parts[4]
-        if state.upper() != "ESTABLISHED":
+        local, remote, state, pid_text = parts[1], parts[2], parts[3].upper(), parts[4]
+        if state not in STATE_LABELS:
             continue
         if "[" in remote or remote.count(":") != 1:
             continue
         remote_ip, remote_port = remote.rsplit(":", 1)
-        if not remote_port.isdigit():
+        if not remote_port.isdigit() or int(remote_port) == 0:
             continue
         connections.append(
             {
                 "pid": int(pid_text) if pid_text.isdigit() else 0,
+                "state": state,
                 "remote_ip": remote_ip,
                 "remote_port": int(remote_port),
                 "local": local,
@@ -251,209 +191,28 @@ def parse_netstat_table(text):
 
 
 def get_all_tcp_connections():
-    code, out, err = _run_capture(["netstat", "-ano"], NETSTAT_TIMEOUT_SECONDS)
-    if code != 0:
-        raise CollectorError("netstat failed with " + _failure_detail(code, err))
-    return parse_netstat_table(out)
-
-
-# ─── UDP: IP Helper API ──────────────────────────────────────────────────────
-
-
-class MIB_UDPROW_OWNER_PID(ctypes.Structure):
-    _fields_ = [
-        ("dwLocalAddr", wintypes.DWORD),
-        ("dwLocalPort", wintypes.DWORD),
-        ("dwOwningPid", wintypes.DWORD),
-    ]
-
-
-def _load_udp_table_function():
-    api = ctypes.WinDLL("iphlpapi", use_last_error=True)
-    function = api.GetExtendedUdpTable
-    # DWORD GetExtendedUdpTable(PVOID, PDWORD, BOOL, ULONG ulAf,
-    #                            UDP_TABLE_CLASS TableClass, ULONG Reserved)
-    function.argtypes = [
-        ctypes.c_void_p,
-        ctypes.POINTER(wintypes.DWORD),
-        wintypes.BOOL,
-        wintypes.ULONG,
-        ctypes.c_int,
-        wintypes.ULONG,
-    ]
-    function.restype = wintypes.ULONG
-    return function
-
-
-try:
-    _get_extended_udp_table = _load_udp_table_function()
-except (AttributeError, OSError):
-    _get_extended_udp_table = None
-
-
-def parse_udp_rows(raw, count):
-    """Walk MIB_UDPROW_OWNER_PID rows stored after the 4-byte table count."""
-    rows = []
-    row_size = ctypes.sizeof(MIB_UDPROW_OWNER_PID)
-    for index in range(count):
-        offset = 4 + index * row_size
-        if offset + row_size > len(raw):
-            raise CollectorError(
-                "UDP table is truncated: row %s of %s does not fit in %s bytes"
-                % (index, count, len(raw))
-            )
-        entry = MIB_UDPROW_OWNER_PID.from_buffer_copy(raw, offset)
-        port = socket.ntohs(entry.dwLocalPort)
-        if port <= 0:
-            continue
-        rows.append(
-            {
-                "pid": int(entry.dwOwningPid),
-                "local_addr": socket.inet_ntoa(struct.pack("<I", entry.dwLocalAddr)),
-                "local_port": port,
-            }
-        )
-    return rows
-
-
-def get_all_udp_endpoints():
-    if _get_extended_udp_table is None:
-        raise CollectorError("IP Helper API is unavailable (Windows only)")
-    table_function = _get_extended_udp_table
-    size = wintypes.DWORD(0)
-    code = table_function(None, ctypes.byref(size), False, AF_INET, UDP_TABLE_OWNER_PID, 0)
-    if code not in (0, ERROR_INSUFFICIENT_BUFFER):
-        raise CollectorError("GetExtendedUdpTable size query failed with code %s" % code)
-    if size.value < 4:
-        if code == 0:
-            return []
-        raise CollectorError("GetExtendedUdpTable reported an unusable table size")
-
-    raw = b""
-    for attempt in range(2):
-        buffer = ctypes.create_string_buffer(size.value)
-        code = table_function(buffer, ctypes.byref(size), False, AF_INET, UDP_TABLE_OWNER_PID, 0)
-        if code == 0:
-            raw = buffer.raw[: len(buffer)]
-            break
-        if code != ERROR_INSUFFICIENT_BUFFER or attempt == 1:
-            raise CollectorError("GetExtendedUdpTable failed with code %s" % code)
-    count = struct.unpack_from("<I", raw, 0)[0]
-    return parse_udp_rows(raw, count)
-
-
-# ─── DNS: system cache ───────────────────────────────────────────────────────
-
-DNS_PS_COMMAND = (
-    "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; "
-    "Get-DnsClientCache -RecordName * | "
-    "Select-Object Name,Type,Data | ConvertTo-Json -Compress -Depth 3"
-)
-
-
-def parse_dns_payload(text):
-    """Parse ConvertTo-Json output of the DNS cache (0, 1 or many records)."""
-    payload = (text or "").strip()
-    if not payload:
-        return []
     try:
-        data = json.loads(payload)
-    except json.JSONDecodeError as exc:
-        raise CollectorError("DNS cache output is not valid JSON: %s" % exc.msg) from exc
-    if isinstance(data, dict):
-        data = [data]
-    if not isinstance(data, list):
-        raise CollectorError("unexpected DNS cache JSON shape")
-    entries = []
-    for item in data:
-        if not isinstance(item, dict):
-            continue
-        name = item.get("Name")
-        value = item.get("Data")
-        record_type = item.get("Type")
-        if isinstance(name, list):
-            name = name[0] if name else None
-        if isinstance(value, list):
-            value = value[0] if value else None
-        if name is None or value is None:
-            continue
-        name = str(name).strip()
-        value = str(value).strip()
-        if not name or not value or value == "0.0.0.0":
-            continue
-        entries.append(
-            {
-                "name": name,
-                "type": str(record_type) if record_type is not None else "?",
-                "data": value,
-            }
+        completed = subprocess.run(
+            ["netstat", "-ano"],
+            capture_output=True,
+            timeout=NETSTAT_TIMEOUT_SECONDS,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
-    return entries
-
-
-def get_dns_cache_entries():
-    code, out, err = _run_capture(
-        ["powershell", "-NoProfile", "-NonInteractive", "-Command", DNS_PS_COMMAND],
-        DNS_TIMEOUT_SECONDS,
-        encoding="utf-8",
-    )
-    if code != 0:
-        raise CollectorError("PowerShell DNS query failed with " + _failure_detail(code, err))
-    return parse_dns_payload(out)
-
-
-def build_ip_domain_map(entries, limit=MAX_IP_MAP):
-    """IPv4 -> one cached name. Later records win, insertion order is kept bounded."""
-    mapping = OrderedDict()
-    for entry in entries:
-        address = (entry.get("data") or "").strip()
-        name = (entry.get("name") or "").strip()
-        if not name or not IPV4_RE.match(address):
-            continue
-        if address in mapping:
-            mapping.move_to_end(address)
-        mapping[address] = name
-    while len(mapping) > limit:
-        mapping.popitem(last=False)
-    return mapping
-
-
-def get_dns_cache_ipmap():
-    return dict(build_ip_domain_map(get_dns_cache_entries()))
-
-
-# ─── reverse lookup (bounded, subprocess only) ───────────────────────────────
-
-NSLOOKUP_LABELS = ("name", "имя")
-
-
-def parse_nslookup_output(text):
-    for line in (text or "").splitlines():
-        stripped = line.strip()
-        if ":" not in stripped:
-            continue
-        label, value = stripped.split(":", 1)
-        if label.strip().lower() in NSLOOKUP_LABELS:
-            host = value.strip().rstrip(".")
-            return host or None
-    return None
-
-
-def resolve_ip(ip, timeout=NSLOOKUP_TIMEOUT_SECONDS):
-    """Best-effort PTR name; None on failure. Never blocks longer than the timeout."""
-    if not IPV4_RE.match((ip or "").strip()):
-        return None
-    try:
-        code, stdout, _stderr = _run_capture_bytes(["nslookup", ip], timeout)
-    except CollectorError:
-        return None
-    if code != 0:
-        return None
-    for encoding in ("utf-8", "oem"):
-        name = parse_nslookup_output(stdout.decode(encoding, errors="replace"))
-        if name:
-            return name
-    return None
+    except FileNotFoundError as exc:
+        raise CollectorError("netstat not found") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise CollectorError(
+            "netstat timed out after %ss" % NETSTAT_TIMEOUT_SECONDS
+        ) from exc
+    except OSError as exc:
+        raise CollectorError("netstat failed: %s" % exc) from exc
+    if completed.returncode != 0:
+        detail = completed.stderr.decode("oem", errors="replace").strip()[:200]
+        raise CollectorError(
+            "netstat exited with code %s%s"
+            % (completed.returncode, (": " + detail) if detail else "")
+        )
+    return parse_netstat_table(completed.stdout.decode("oem", errors="replace"))
 
 
 # ─── export ──────────────────────────────────────────────────────────────────
@@ -462,18 +221,14 @@ def resolve_ip(ip, timeout=NSLOOKUP_TIMEOUT_SECONDS):
 def build_export_text(process_name, target_pids, started_at, stats, events, version=VERSION):
     """Session export built from exactly what the user can see in the journal."""
     lines = [
-        "Process Network Monitor v%s - session export" % version,
+        "Connection Monitor v%s - session export" % version,
         "Process filter: %s" % (process_name or "-"),
         "Target PIDs at export: %s"
         % (", ".join(str(pid) for pid in sorted(target_pids)) or "-"),
         "Session started: %s" % (started_at or "-"),
         "Exported: %s" % datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-        "Unique observations: %s | Names seen: %s | IP map entries: %s"
-        % (
-            stats.get("observations", 0),
-            stats.get("domains", 0),
-            stats.get("ip_map", 0),
-        ),
+        "Sockets seen: %s | Active at export: %s"
+        % (stats.get("sockets", 0), stats.get("active", 0)),
         "",
         "What this data can and cannot show:",
     ]
@@ -500,11 +255,8 @@ class MonitorWorker(threading.Thread):
         stop_event,
         process_snapshot=collect_process_snapshot,
         tcp_collector=get_all_tcp_connections,
-        udp_collector=get_all_udp_endpoints,
-        dns_collector=get_dns_cache_entries,
-        resolver=resolve_ip,
     ):
-        super().__init__(name="connectmonitor-worker", daemon=True)
+        super().__init__(name="connection-monitor-worker", daemon=True)
         self.process_name = process_name
         self.interval = interval
         self.include_children = include_children
@@ -513,17 +265,9 @@ class MonitorWorker(threading.Thread):
         self.stop_event = stop_event
         self.process_snapshot = process_snapshot
         self.tcp_collector = tcp_collector
-        self.udp_collector = udp_collector
-        self.dns_collector = dns_collector
-        self.resolver = resolver
 
-        self.ip_to_domain = OrderedDict()
-        self.seen_connections = set()
-        self.seen_domains = set()
-        self.dns_names = None
-        self.observations_truncated = False
-        self.tunnel_noted = False
-        self.lookups_left = MAX_LOOKUPS_PER_CYCLE
+        self.sockets = OrderedDict()
+        self.truncated = False
 
     # messaging -------------------------------------------------------------
 
@@ -534,26 +278,19 @@ class MonitorWorker(threading.Thread):
         self._emit({"type": "log", "kind": kind, "text": text, "ts": _stamp()})
 
     def _emit_error(self, stage, exc):
-        self._emit(
-            {
-                "type": "error",
-                "text": "%s: %s" % (stage, exc),
-                "ts": _stamp(),
-            }
-        )
+        self._emit({"type": "error", "text": "%s: %s" % (stage, exc), "ts": _stamp()})
 
-    def _emit_stats(self, target_pids, tracked_pids):
+    def _emit_stats(self, target_pids, tracked_pids, active_count):
         self._emit(
             {
                 "type": "stats",
                 "data": {
-                    "observations": len(self.seen_connections),
-                    "domains": len(self.seen_domains),
-                    "ip_map": len(self.ip_to_domain),
+                    "sockets": len(self.sockets),
+                    "active": active_count,
                     "target": len(target_pids),
                     "tracked": len(tracked_pids),
                     "pids": sorted(target_pids)[:500],
-                    "truncated": self.observations_truncated,
+                    "truncated": self.truncated,
                 },
             }
         )
@@ -561,12 +298,8 @@ class MonitorWorker(threading.Thread):
     # session state ---------------------------------------------------------
 
     def reset_session(self):
-        self.ip_to_domain.clear()
-        self.seen_connections.clear()
-        self.seen_domains.clear()
-        self.dns_names = None
-        self.observations_truncated = False
-        self.tunnel_noted = False
+        self.sockets.clear()
+        self.truncated = False
 
     def _handle_commands(self):
         while True:
@@ -578,182 +311,77 @@ class MonitorWorker(threading.Thread):
                 self.reset_session()
                 self._emit({"type": "cleared"})
                 self._emit_log("info", "Journal and session counters cleared.")
-            elif command == "dns":
-                self._refresh_dns(force_baseline=False)
 
-    # DNS -------------------------------------------------------------------
+    # journal ---------------------------------------------------------------
 
-    def _remember_ip(self, address, name):
-        if address in self.ip_to_domain:
-            self.ip_to_domain.move_to_end(address)
-        self.ip_to_domain[address] = name
-        while len(self.ip_to_domain) > MAX_IP_MAP:
-            self.ip_to_domain.popitem(last=False)
-
-    def _refresh_dns(self, force_baseline=False):
-        try:
-            entries = self.dns_collector()
-        except CollectorError as exc:
-            self._emit_error("DNS cache", exc)
+    def _remember_socket(self, key, connection):
+        if key in self.sockets:
+            self.sockets.move_to_end(key)
             return False
-        except Exception as exc:  # noqa: BLE001 - report, keep the session alive
-            self._emit_error("DNS cache", exc)
-            return False
-
-        current = OrderedDict()
-        for entry in entries:
-            key = (entry.get("name") or "").strip().lower()
-            if not key:
-                continue
-            current[key] = entry
-            data = (entry.get("data") or "").strip()
-            if IPV4_RE.match(data):
-                self._remember_ip(data, entry.get("name") or "")
-
-        previous = self.dns_names
-        self.dns_names = set(current)
-        if previous is None or force_baseline:
-            self._emit_log(
-                "info",
-                "DNS context: %s cached system names (shared by all programs, not this PID)."
-                % len(current),
-            )
-            return True
-        for key in [name for name in current if name not in previous]:
-            entry = current[key]
-            self._emit_log(
-                "dns",
-                "DNS  %s  [%s] -> %s  (system cache, not this process)"
-                % (entry.get("name"), entry.get("type", "?"), entry.get("data", "")),
-            )
+        if len(self.sockets) >= MAX_SOCKETS:
+            if not self.truncated:
+                self.truncated = True
+                self._emit_log(
+                    "info",
+                    "Socket limit reached (%s); further sockets are not counted." % MAX_SOCKETS,
+                )
+            return None
+        self.sockets[key] = {"state": "", "pid": 0, "local": "", "remote": ""}
         return True
-
-    # names ----------------------------------------------------------------
-
-    def _name_for_ip(self, address):
-        if not address:
-            return ""
-        cached = self.ip_to_domain.get(address)
-        if cached:
-            return cached
-        if is_tunnel_address(address):
-            # Synthetic tunnel address: a PTR lookup can only waste time or invent a name.
-            return ""
-        if self.lookups_left <= 0:
-            return ""
-        self.lookups_left -= 1
-        try:
-            name = self.resolver(address)
-        except Exception as exc:  # noqa: BLE001 - a failed lookup must not stop the cycle
-            self._emit_error("reverse lookup", exc)
-            return ""
-        if name:
-            self._remember_ip(address, name)
-            return name
-        return ""
-
-    # collectors -----------------------------------------------------------
 
     def _collect_tcp(self, tracked, target):
         try:
             connections = self.tcp_collector()
         except CollectorError as exc:
             self._emit_error("TCP snapshot", exc)
-            return
-        except Exception as exc:  # noqa: BLE001
+            return set()
+        except Exception as exc:  # noqa: BLE001 - report and keep the loop alive
             self._emit_error("TCP snapshot", exc)
-            return
+            return set()
 
+        active = set()
         for connection in connections:
             pid = connection.get("pid") or 0
             if pid not in tracked:
                 continue
-            key = tcp_key(
-                pid,
-                connection.get("local", ""),
-                connection.get("remote_ip", ""),
-                connection.get("remote_port") or 0,
-            )
-            if key in self.seen_connections:
-                continue
-            if len(self.seen_connections) >= MAX_OBSERVATIONS:
-                if not self.observations_truncated:
-                    self.observations_truncated = True
-                    self._emit_log(
-                        "info",
-                        "Observation limit reached (%s); new endpoints are no longer counted."
-                        % MAX_OBSERVATIONS,
-                    )
-                continue
-            self.seen_connections.add(key)
-
             remote_ip = connection.get("remote_ip", "")
-            remote_port = connection.get("remote_port", 0)
+            remote_port = connection.get("remote_port") or 0
             local = connection.get("local", "") or "?"
-            domain = self._name_for_ip(remote_ip)
+            state = connection.get("state") or ""
+            label = STATE_LABELS.get(state)
+            if label is None:
+                continue
+            key = tcp_key(pid, local, remote_ip, remote_port)
+            active.add(key)
+
+            is_new = self._remember_socket(key, connection)
+            if is_new is None:
+                continue
+            previous = self.sockets[key]["state"]
+            self.sockets[key].update(
+                {"state": label, "pid": pid, "local": local, "remote": "%s:%s" % (remote_ip, remote_port)}
+            )
             is_child = pid not in target
-            is_new_name = bool(domain and domain.lower() not in self.seen_domains)
-            if domain:
-                self.seen_domains.add(domain.lower())
-            tag = "new" if is_new_name else ("child" if is_child else "tcp")
-            label = "PID=%s" % pid + (" [child]" if is_child else "")
-            suffix = ("  ~ %s" % domain) if domain else ""
+            pid_label = "PID=%s" % pid + (" [child]" if is_child else "")
+            suffix = ""
+            if not is_new:
+                if previous == label:
+                    continue
+                suffix = "  (was %s)" % previous
+            tag = "child" if is_child else ("new" if is_new else "info")
             self._emit_log(
                 tag,
-                "TCP  %s  %s -> %s:%s%s" % (label, local, remote_ip, remote_port, suffix),
+                "TCP  %s  %s -> %s:%s  %s%s"
+                % (pid_label, local, remote_ip, remote_port, label, suffix),
             )
-            if not self.tunnel_noted and is_tunnel_address(remote_ip):
-                self.tunnel_noted = True
-                self._emit_log(
-                    "info",
-                    "Remote addresses in 198.18.0.0/15 belong to a virtual adapter "
-                    "(VPN or proxy). The real peer is hidden; names can only come from the DNS cache.",
-                )
-
-    def _collect_udp(self, tracked, target):
-        try:
-            endpoints = self.udp_collector()
-        except CollectorError as exc:
-            self._emit_error("UDP snapshot", exc)
-            return
-        except Exception as exc:  # noqa: BLE001
-            self._emit_error("UDP snapshot", exc)
-            return
-
-        for endpoint in endpoints:
-            pid = endpoint.get("pid") or 0
-            if pid not in tracked:
-                continue
-            key = udp_key(pid, endpoint.get("local_addr", ""), endpoint.get("local_port") or 0)
-            if key in self.seen_connections:
-                continue
-            if len(self.seen_connections) >= MAX_OBSERVATIONS:
-                if not self.observations_truncated:
-                    self.observations_truncated = True
-                    self._emit_log(
-                        "info",
-                        "Observation limit reached (%s); new endpoints are no longer counted."
-                        % MAX_OBSERVATIONS,
-                    )
-                continue
-            self.seen_connections.add(key)
-            is_child = pid not in target
-            tag = "child" if is_child else "udp"
-            label = "PID=%s" % pid + (" [child]" if is_child else "")
-            self._emit_log(
-                tag,
-                "UDP  %s  %s:%s  (local endpoint)"
-                % (label, endpoint.get("local_addr", ""), endpoint.get("local_port", 0)),
-            )
+        return active
 
     # main loop ------------------------------------------------------------
 
     def run(self):
-        last_dns_at = 0.0
         try:
             while not self.stop_event.is_set():
                 cycle_start = time.monotonic()
-                self.lookups_left = MAX_LOOKUPS_PER_CYCLE
                 self._handle_commands()
 
                 target_pids = set()
@@ -767,14 +395,8 @@ class MonitorWorker(threading.Thread):
                 except Exception as exc:  # noqa: BLE001 - keep the loop alive
                     self._emit_error("process scan", exc)
 
-                now = time.monotonic()
-                if self.dns_names is None or (now - last_dns_at) >= DNS_REFRESH_SECONDS:
-                    if self._refresh_dns():
-                        last_dns_at = now
-
-                self._collect_tcp(tracked, target_pids)
-                self._collect_udp(tracked, target_pids)
-                self._emit_stats(target_pids, tracked)
+                active = self._collect_tcp(tracked, target_pids)
+                self._emit_stats(target_pids, tracked, len(active))
 
                 pause = self.interval - (time.monotonic() - cycle_start)
                 if pause <= 0:
@@ -789,13 +411,13 @@ class MonitorWorker(threading.Thread):
 
 
 class ProcessNetworkMonitor:
-    TAGS = ("time", "tcp", "udp", "dns", "new", "info", "child", "error")
+    TAGS = ("time", "tcp", "new", "info", "child", "error")
 
     def __init__(self, root):
         self.root = root
         self.root.title(APP_TITLE + (" [ADMIN]" if is_admin() else " [limited - run as Admin]"))
-        self.root.geometry("1100x760")
-        self.root.minsize(880, 540)
+        self.root.geometry("1100x720")
+        self.root.minsize(880, 520)
 
         self.out_queue = queue.Queue()
         self.command_queue = queue.Queue()
@@ -863,9 +485,6 @@ class ProcessNetworkMonitor:
 
         ttk.Button(controls, text="Export", command=self.export_log).pack(side=tk.LEFT, padx=2)
         ttk.Button(controls, text="Clear", command=self.clear_log).pack(side=tk.LEFT, padx=2)
-        ttk.Button(controls, text="Refresh DNS", command=self.force_refresh_dns).pack(
-            side=tk.LEFT, padx=2
-        )
 
         self.lbl_status = ttk.Label(controls, text="Ready", style="Gray.TLabel")
         self.lbl_status.pack(side=tk.RIGHT, padx=8)
@@ -873,8 +492,7 @@ class ProcessNetworkMonitor:
         stats = ttk.Frame(self.root, padding=4)
         stats.pack(fill=tk.X, padx=8)
         self.lbl_stats = ttk.Label(
-            stats,
-            text="Observations: 0 | Names: 0 | IP map: 0 | PIDs: 0 (target: 0)",
+            stats, text="Sockets: 0 | Active now: 0 | PIDs: 0 (target: 0)"
         )
         self.lbl_stats.pack(side=tk.LEFT)
 
@@ -883,14 +501,14 @@ class ProcessNetworkMonitor:
         ttk.Label(
             limits,
             text=(
-                "Scope: IPv4 TCP ESTABLISHED + local UDP endpoints. "
-                "DNS lines come from the shared system cache, not from this process."
+                "Scope: IPv4 TCP only. The address is where the process connects to; "
+                "the requested domain is not visible in socket data."
             ),
             style="Gray.TLabel",
             wraplength=1000,
         ).pack(side=tk.LEFT)
 
-        log_frame = ttk.LabelFrame(self.root, text="Network Log", padding=4)
+        log_frame = ttk.LabelFrame(self.root, text="Journal", padding=4)
         log_frame.pack(fill=tk.BOTH, expand=True, padx=8, pady=(4, 8))
 
         self.log_text = scrolledtext.ScrolledText(
@@ -905,9 +523,7 @@ class ProcessNetworkMonitor:
         self.log_text.pack(fill=tk.BOTH, expand=True)
         self.log_text.tag_config("time", foreground="#6a9955")
         self.log_text.tag_config("tcp", foreground="#569cd6")
-        self.log_text.tag_config("udp", foreground="#ce9178")
-        self.log_text.tag_config("dns", foreground="#dcdcaa")
-        self.log_text.tag_config("new", foreground="#ff6b6b")
+        self.log_text.tag_config("new", foreground="#4ec9b0")
         self.log_text.tag_config("info", foreground="#808080")
         self.log_text.tag_config("child", foreground="#c586c0")
         self.log_text.tag_config("error", foreground="#f48771")
@@ -1028,9 +644,9 @@ class ProcessNetworkMonitor:
         self.btn_start.config(state=tk.DISABLED)
         self.btn_stop.config(state=tk.NORMAL)
         self.lbl_status.config(text="Monitoring...", style="Green.TLabel")
-        self.lbl_stats.config(text="Observations: 0 | Names: 0 | IP map: 0 | PIDs: 0 (target: 0)")
+        self.lbl_stats.config(text="Sockets: 0 | Active now: 0 | PIDs: 0 (target: 0)")
         self._append("info", "Session start: filter=%r, every %gs, child procs=%s" % (name, interval, include_children))
-        self._append("info", "DNS lines describe the shared system cache; they are not attributed to this process.")
+        self._append("info", "Only outgoing TCP sockets of the selected processes are logged; the requested domain is not visible.")
 
     def stop_monitoring(self):
         if self.worker is None or self.stop_event is None:
@@ -1074,7 +690,7 @@ class ProcessNetworkMonitor:
             self.events.clear()
             self.last_stats = {}
             self._clear_log_widget()
-            self.lbl_stats.config(text="Observations: 0 | Names: 0 | IP map: 0 | PIDs: 0 (target: 0)")
+            self.lbl_stats.config(text="Sockets: 0 | Active now: 0 | PIDs: 0 (target: 0)")
         elif kind == "stopped":
             self.worker = None
             self.stop_event = None
@@ -1085,15 +701,11 @@ class ProcessNetworkMonitor:
 
     def _update_stats(self):
         data = self.last_stats
-        text = (
-            "Observations: %s | Names: %s | IP map: %s | PIDs: %s (target: %s)"
-            % (
-                data.get("observations", 0),
-                data.get("domains", 0),
-                data.get("ip_map", 0),
-                data.get("tracked", 0),
-                data.get("target", 0),
-            )
+        text = "Sockets: %s | Active now: %s | PIDs: %s (target: %s)" % (
+            data.get("sockets", 0),
+            data.get("active", 0),
+            data.get("tracked", 0),
+            data.get("target", 0),
         )
         if data.get("truncated"):
             text += " | limit reached"
@@ -1123,22 +735,11 @@ class ProcessNetworkMonitor:
 
     # actions --------------------------------------------------------------
 
-    def force_refresh_dns(self):
-        if self.worker is None:
-            messagebox.showinfo(
-                "DNS map",
-                "Start monitoring first: the DNS map is collected in the background, "
-                "not in the window thread.",
-            )
-            return
-        self.command_queue.put("dns")
-        self._append("info", "DNS refresh requested.")
-
     def clear_log(self):
         self.events.clear()
         self.last_stats = {}
         self._clear_log_widget()
-        self.lbl_stats.config(text="Observations: 0 | Names: 0 | IP map: 0 | PIDs: 0 (target: 0)")
+        self.lbl_stats.config(text="Sockets: 0 | Active now: 0 | PIDs: 0 (target: 0)")
         if self.worker is not None:
             self.command_queue.put("clear")
 

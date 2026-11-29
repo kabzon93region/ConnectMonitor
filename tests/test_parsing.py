@@ -15,18 +15,27 @@ Active Connections
 
   Proto  Local Address          Foreign Address        State           PID
   TCP    127.0.0.1:50000        203.0.113.5:443        ESTABLISHED     4242
+  TCP    192.168.1.10:50001     203.0.113.6:443        SYN_SENT        4242
+  TCP    192.168.1.10:50002     203.0.113.7:443        CLOSE_WAIT      4242
   TCP    0.0.0.0:135            0.0.0.0:0              LISTENING       912
-  TCP    [::1]:50001            [::1]:443              ESTABLISHED     4242
+  TCP    [::1]:50003            [::1]:443              ESTABLISHED     4242
   UDP    0.0.0.0:5353           *:*                                    4242
 """
 
-    def test_keeps_established_ipv4_rows(self):
+    def test_keeps_established_and_syn_sent(self):
         rows = cm.parse_netstat_table(self.SAMPLE)
-        self.assertEqual(len(rows), 1)
+        self.assertEqual(len(rows), 2)
+        states = [row["state"] for row in rows]
+        self.assertEqual(states, ["ESTABLISHED", "SYN_SENT"])
         self.assertEqual(rows[0]["pid"], 4242)
         self.assertEqual(rows[0]["remote_ip"], "203.0.113.5")
         self.assertEqual(rows[0]["remote_port"], 443)
         self.assertEqual(rows[0]["local"], "127.0.0.1:50000")
+
+    def test_drops_listening_and_closed_states(self):
+        rows = cm.parse_netstat_table(self.SAMPLE)
+        self.assertNotIn("CLOSE_WAIT", [row["state"] for row in rows])
+        self.assertTrue(all(row["remote_port"] != 0 for row in rows))
 
     def test_empty_output_is_empty_snapshot(self):
         self.assertEqual(cm.parse_netstat_table(""), [])
@@ -47,93 +56,10 @@ class IntervalTests(unittest.TestCase):
         self.assertEqual(cm.coerce_interval("999"), cm.MAX_INTERVAL)
 
     def test_rejects_broken_values(self):
-        for value in ("abc", "", " ", "inf", "-inf", "nan", "-1", "0"):
-            if value.strip() == "":
-                continue
+        for value in ("abc", "inf", "-inf", "nan", "-1", "0"):
             with self.subTest(value=value):
                 with self.assertRaises(ValueError):
                     cm.coerce_interval(value)
-
-
-class NslookupParsingTests(unittest.TestCase):
-    def test_english_label(self):
-        text = "Server:  dns.local\nAddress:  192.168.1.1\n\nName:    dns.google\nAddress:  8.8.8.8\n"
-        self.assertEqual(cm.parse_nslookup_output(text), "dns.google")
-
-    def test_russian_label(self):
-        text = "Server:  router\nAddress:  192.168.1.1\n\nИмя:     ya.ru.\nAddress:  5.255.255.242\n"
-        self.assertEqual(cm.parse_nslookup_output(text), "ya.ru")
-
-    def test_missing_name(self):
-        text = "*** router can't find 203.0.113.5: Non-existent domain\n"
-        self.assertIsNone(cm.parse_nslookup_output(text))
-
-
-class DnsPayloadTests(unittest.TestCase):
-    def test_empty_output(self):
-        self.assertEqual(cm.parse_dns_payload(""), [])
-        self.assertEqual(cm.parse_dns_payload("   "), [])
-
-    def test_single_record(self):
-        payload = '{"Name":"a.test","Type":1,"Data":"1.2.3.4"}'
-        entries = cm.parse_dns_payload(payload)
-        self.assertEqual(entries, [{"name": "a.test", "type": "1", "data": "1.2.3.4"}])
-
-    def test_many_records_with_unicode(self):
-        payload = '[{"Name":"пример.рф","Type":1,"Data":"5.6.7.8"},{"Name":"b.test","Type":28,"Data":"::1"}]'
-        entries = cm.parse_dns_payload(payload)
-        self.assertEqual(len(entries), 2)
-        self.assertEqual(entries[0]["name"], "пример.рф")
-
-    def test_bad_json_raises(self):
-        with self.assertRaises(cm.CollectorError):
-            cm.parse_dns_payload("Name : broken")
-
-    def test_skips_unusable_rows(self):
-        payload = (
-            '[{"Name":"zero.test","Type":1,"Data":"0.0.0.0"},'
-            '{"Name":null,"Type":1,"Data":"1.1.1.1"},'
-            '{"Name":"ok.test","Type":1,"Data":"2.2.2.2"}]'
-        )
-        entries = cm.parse_dns_payload(payload)
-        self.assertEqual([entry["name"] for entry in entries], ["ok.test"])
-
-
-class IpMapTests(unittest.TestCase):
-    ENTRIES = [
-        {"name": "a.test", "type": "1", "data": "1.2.3.4"},
-        {"name": "ptr.test", "type": "12", "data": "reverse.test"},
-        {"name": "b.test", "type": "1", "data": "1.2.3.4"},
-        {"name": "six.test", "type": "28", "data": "fe80::1"},
-    ]
-
-    def test_maps_ipv4_and_keeps_latest_name(self):
-        mapping = cm.build_ip_domain_map(self.ENTRIES)
-        self.assertEqual(mapping, {"1.2.3.4": "b.test"})
-
-    def test_limit_is_respected(self):
-        mapping = cm.build_ip_domain_map(self.ENTRIES, limit=1)
-        self.assertEqual(len(mapping), 1)
-
-
-class UdpRowTests(unittest.TestCase):
-    @staticmethod
-    def _raw(rows):
-        body = struct_pack_count(len(rows))
-        for address, port, pid in rows:
-            body += struct_pack_row(address, port, pid)
-        return body
-
-    def test_parses_local_endpoints(self):
-        raw = self._raw([("127.0.0.1", 5353, 42), ("0.0.0.0", 67, 43)])
-        rows = cm.parse_udp_rows(raw, 2)
-        self.assertEqual(rows[0], {"pid": 42, "local_addr": "127.0.0.1", "local_port": 5353})
-        self.assertEqual(rows[1]["local_port"], 67)
-
-    def test_truncated_table_raises(self):
-        raw = self._raw([("127.0.0.1", 5353, 42)])
-        with self.assertRaises(cm.CollectorError):
-            cm.parse_udp_rows(raw, 5)
 
 
 class KeyTests(unittest.TestCase):
@@ -144,40 +70,36 @@ class KeyTests(unittest.TestCase):
         self.assertNotEqual(first, second)
         self.assertNotEqual(first, third)
 
-    def test_udp_key_includes_pid(self):
-        self.assertNotEqual(cm.udp_key(1, "0.0.0.0", 53), cm.udp_key(2, "0.0.0.0", 53))
+
+class StateLabelTests(unittest.TestCase):
+    def test_only_confirmed_states_have_labels(self):
+        self.assertEqual(cm.STATE_LABELS["ESTABLISHED"], "connected")
+        self.assertEqual(cm.STATE_LABELS["SYN_SENT"], "attempting")
+        self.assertNotIn("CLOSE_WAIT", cm.STATE_LABELS)
+        self.assertNotIn("LISTENING", cm.STATE_LABELS)
 
 
 class ExportTests(unittest.TestCase):
     def test_export_describes_limits_and_journal(self):
-        events = [("12:00:00", "dns", "DNS  a.test  [1] -> 1.2.3.4  (system cache, not this process)")]
+        events = [("12:00:00", "tcp", "TCP  PID=42  127.0.0.1:50000 -> 203.0.113.5:443  connected")]
         text = cm.build_export_text(
             "demo",
             {42},
             "2026-11-29 12:00:00",
-            {"observations": 0, "domains": 0, "ip_map": 1},
+            {"sockets": 1, "active": 1},
             events,
         )
         self.assertIn("Process filter: demo", text)
         self.assertIn("Target PIDs at export: 42", text)
-        self.assertIn("shared by all programs", text)
-        self.assertIn("DNS  a.test", text)
+        self.assertIn("Sockets seen: 1", text)
+        self.assertIn("requested target", text.lower())
+        self.assertIn("127.0.0.1:50000 -> 203.0.113.5:443", text)
         self.assertIn("Journal (1 lines)", text)
         self.assertTrue(text.endswith("\n"))
 
-
-def struct_pack_count(count):
-    import struct
-
-    return struct.pack("<I", count)
-
-
-def struct_pack_row(address, port, pid):
-    import socket
-    import struct
-
-    address_value = struct.unpack("<I", socket.inet_aton(address))[0]
-    return struct.pack("<III", address_value, socket.htons(port), pid)
+    def test_export_has_no_dns_section(self):
+        text = cm.build_export_text("demo", set(), "-", {}, [])
+        self.assertNotIn("DNS", text)
 
 
 if __name__ == "__main__":

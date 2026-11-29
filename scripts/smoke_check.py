@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Live smoke check: runs the real worker for a few seconds and reports what it saw.
+"""Live smoke check: runs the real snapshot and worker for a few seconds.
 
 Usage: python scripts/smoke_check.py [process-filter] [seconds]
 Log:   %TEMP%\\connectmonitor-smoke\\smoke-<timestamp>.log
 
-Exit code 0 means the worker started, produced stats, reported no collector errors and
-stopped on request. It is a smoke test, not a proof that a process had traffic.
+Exit code 0 means the snapshot worked, the worker produced stats, reported no collector
+errors and stopped on request. It is a smoke test, not proof that a process had traffic.
 """
 
 import datetime
@@ -52,15 +52,15 @@ def main(argv):
         LOG_PATH,
     )
 
-    LOGGER.info("== STAGE 1/3: live UDP table ==")
-    udp = cm.get_all_udp_endpoints()
-    LOGGER.info("udp endpoints=%s sample=%s", len(udp), udp[:2])
+    LOGGER.info("== STAGE 1/2: live TCP snapshot ==")
+    rows = cm.get_all_tcp_connections()
+    LOGGER.info("tcp rows=%s sample=%s", len(rows), rows[:2])
+    by_state = {}
+    for row in rows:
+        by_state[row["state"]] = by_state.get(row["state"], 0) + 1
+    LOGGER.info("states=%s", by_state)
 
-    LOGGER.info("== STAGE 2/3: live DNS cache ==")
-    entries = cm.get_dns_cache_entries()
-    LOGGER.info("dns entries=%s sample=%s", len(entries), entries[:2])
-
-    LOGGER.info("== STAGE 3/3: worker loop for %ss ==", seconds)
+    LOGGER.info("== STAGE 2/2: worker loop for %ss ==", seconds)
     out = queue.Queue()
     commands = queue.Queue()
     stop = threading.Event()
@@ -89,22 +89,14 @@ def main(argv):
     logs = [message for message in messages if message.get("type") == "log"]
     errors = [message for message in messages if message.get("type") == "error"]
     stats = [message["data"] for message in messages if message.get("type") == "stats"]
-    tcp = [message["text"] for message in logs if message["text"].startswith("TCP")]
-    udp_lines = [message["text"] for message in logs if message["text"].startswith("UDP")]
-    dns_lines = [message["text"] for message in logs if message["text"].startswith("DNS")]
+    tcp_lines = [message["text"] for message in logs if message["text"].startswith("TCP")]
 
     for message in logs[:25]:
         LOGGER.info("log %s", message["text"])
     for message in errors:
         LOGGER.error("collector error: %s", message["text"])
 
-    LOGGER.info(
-        "seen: tcp=%s udp=%s dns=%s stats_errors=%s",
-        len(tcp),
-        len(udp_lines),
-        len(dns_lines),
-        len(errors),
-    )
+    LOGGER.info("seen: tcp_lines=%s stats=%s errors=%s", len(tcp_lines), len(stats), len(errors))
     LOGGER.info("stop_seconds=%.2f thread_alive=%s", stop_seconds, alive)
     LOGGER.info("last stats: %s", stats[-1] if stats else None)
 
