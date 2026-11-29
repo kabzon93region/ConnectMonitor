@@ -41,6 +41,7 @@ class WorkerHarness:
         options = {
             "process_snapshot": lambda: DEFAULT_SNAPSHOT,
             "tcp_collector": lambda: [],
+            "udp_collector": lambda: [],
         }
         options.update(overrides)
         self.worker = cm.MonitorWorker(
@@ -424,6 +425,65 @@ class TargetEvidenceTests(unittest.TestCase):
         tcp_lines = logs(messages, "TCP")
         self.assertEqual(len(tcp_lines), 1, tcp_lines)
         self.assertIn("api.example.test -> 203.0.113.5:443", tcp_lines[0])
+
+
+def udp_endpoint(pid=100, address="0.0.0.0", port=5353):
+    return {"pid": pid, "local_addr": address, "local_port": port}
+
+
+class UdpTests(unittest.TestCase):
+    def test_endpoint_is_logged_once_without_state(self):
+        harness = WorkerHarness(udp_collector=lambda: [udp_endpoint()])
+        lines = logs(harness.collect(), "UDP")
+        harness.finish()
+        self.assertEqual(len(lines), 1)
+        self.assertIn("PID=100", lines[0])
+        self.assertIn("0.0.0.0:5353", lines[0])
+        self.assertIn("local endpoint", lines[0])
+        self.assertNotIn("connected", lines[0])
+        self.assertNotIn("attempting", lines[0])
+
+    def test_other_process_endpoint_is_ignored(self):
+        harness = WorkerHarness(udp_collector=lambda: [udp_endpoint(pid=999)])
+        self.assertEqual(logs(harness.collect(), "UDP"), [])
+        harness.finish()
+
+    def test_endpoint_returning_after_gap_is_reported_again(self):
+        state = [udp_endpoint()]
+        harness = WorkerHarness(udp_collector=lambda: list(state))
+        first = harness.collect(0.2)
+        state.clear()
+        middle = harness.collect(0.2)
+        state.append(udp_endpoint())
+        last = harness.collect(0.3)
+        harness.finish()
+        self.assertEqual(logs(first + middle, "UDP"), logs(first, "UDP"))
+        self.assertEqual(len(logs(first + middle + last, "UDP")), 2)
+
+    def test_udp_can_be_switched_off(self):
+        harness = WorkerHarness(include_udp=False, udp_collector=lambda: [udp_endpoint()])
+        self.assertEqual(logs(harness.collect(), "UDP"), [])
+        harness.finish()
+
+    def test_udp_failure_is_reported_and_tcp_continues(self):
+        def broken():
+            raise cm.CollectorError("no table")
+
+        harness = WorkerHarness(
+            udp_collector=broken,
+            tcp_collector=lambda: [connection()],
+        )
+        messages = harness.collect()
+        harness.finish()
+        errors = [message for message in messages if message.get("type") == "error"]
+        self.assertTrue(any("UDP snapshot" in message["text"] for message in errors))
+        self.assertTrue(logs(messages, "TCP"))
+
+    def test_stats_count_udp(self):
+        harness = WorkerHarness(udp_collector=lambda: [udp_endpoint()])
+        messages = harness.collect()
+        harness.finish()
+        self.assertTrue(any(entry.get("udp") == 1 for entry in stats(messages)))
 
 
 class CacheBoundTests(unittest.TestCase):

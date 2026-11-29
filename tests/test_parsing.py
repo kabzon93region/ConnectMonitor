@@ -1,6 +1,8 @@
 """Pure parsing and helper tests - no GUI, no network access."""
 
 import os
+import socket
+import struct
 import sys
 import unittest
 
@@ -39,6 +41,34 @@ Active Connections
 
     def test_empty_output_is_empty_snapshot(self):
         self.assertEqual(cm.parse_netstat_table(""), [])
+
+
+class UdpTableTests(unittest.TestCase):
+    @staticmethod
+    def row(pid=100, address="0.0.0.0", port=5353):
+        raw_address = struct.unpack("<I", socket.inet_aton(address))[0]
+        raw_port = struct.unpack("<I", struct.pack(">H", port) + b"\x00\x00")[0]
+        return struct.pack("<III", raw_address, raw_port, pid)
+
+    def test_rows_are_decoded(self):
+        raw = struct.pack("<I", 2) + self.row(100, "0.0.0.0", 5353) + self.row(200, "127.0.0.1", 53)
+        rows = cm.parse_udp_rows(raw, 2)
+        self.assertEqual(
+            rows,
+            [
+                {"pid": 100, "local_addr": "0.0.0.0", "local_port": 5353},
+                {"pid": 200, "local_addr": "127.0.0.1", "local_port": 53},
+            ],
+        )
+
+    def test_zero_port_is_skipped(self):
+        raw = struct.pack("<I", 1) + self.row(100, "0.0.0.0", 0)
+        self.assertEqual(cm.parse_udp_rows(raw, 1), [])
+
+    def test_truncated_table_is_an_error(self):
+        raw = struct.pack("<I", 2) + self.row()
+        with self.assertRaises(cm.CollectorError):
+            cm.parse_udp_rows(raw, 2)
 
 
 class IntervalTests(unittest.TestCase):

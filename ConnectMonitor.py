@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """
-Connection Monitor v5
-Shows TCP connection attempts of the selected processes and their state.
+Connection Monitor v5.1
+Shows TCP connection attempts and local UDP endpoints of the selected processes.
 
 Requirements: Python 3.8+, psutil (pip install psutil)
 Run as Administrator for sockets of other users' processes.
 
 What this tool can and cannot see:
-  * TCP only, IPv4, states ESTABLISHED and SYN_SENT, one snapshot per interval.
+  * TCP: IPv4, states ESTABLISHED and SYN_SENT, one snapshot per interval.
+  * UDP: local IPv4 endpoints of the tracked processes. Windows reports no peer and no
+    state for an endpoint, so a UDP line never claims a target or a result.
   * The requested target (domain, URL, host from the application settings) is not part
     of the socket data. A line shows the local socket and the address it talks to.
   * A refused or timed-out attempt leaves no socket behind, so a missing line is not a
@@ -19,6 +21,8 @@ import ctypes
 import ctypes.wintypes as wintypes
 import math
 import queue
+import socket
+import struct
 import subprocess
 import threading
 import time
@@ -31,7 +35,7 @@ import psutil
 
 import etw_events
 
-VERSION = "5.0"
+VERSION = "5.1"
 APP_TITLE = "Connection Monitor v" + VERSION
 
 # Settings and safety limits.
@@ -51,6 +55,11 @@ EVENT_PROVIDER_GUID = "e53c6823-7bb8-44bb-90dc-3f86090d48a6"
 DNS_PROVIDER_GUID = "1c95126e-7eea-49a9-a3fe-a378b03ddb4d"
 EVENT_SESSION_NAME = "ConnectMonitorLive"
 
+# IP Helper table used for UDP endpoints.
+AF_INET = 2
+UDP_TABLE_OWNER_PID = 1
+ERROR_INSUFFICIENT_BUFFER = 122
+
 # Only these states show an outgoing attempt worth reporting.
 STATE_LABELS = {
     "ESTABLISHED": "connected",
@@ -60,7 +69,8 @@ STATE_LABELS = {
 LIMITATIONS = (
     "Line order: process -> peer it connects to (local socket) -> confirmed state.",
     "TARGET lines are DNS queries made by the selected process itself; the shared system cache is never read.",
-    "TCP only: IPv4, states ESTABLISHED and SYN_SENT, one snapshot per interval.",
+    "TCP: IPv4, states ESTABLISHED and SYN_SENT, one snapshot per interval.",
+    "UDP shows the local IPv4 endpoint of the process; Windows reports no peer and no state for it, so none is printed.",
     "The requested target (domain, URL, host from the application) is not in socket data; "
     "the peer address is the confirmed socket target, not the requested domain.",
     "A refused or timed-out attempt is shown only when the connection event source reports it.",
@@ -226,6 +236,94 @@ def get_all_tcp_connections():
     return parse_netstat_table(completed.stdout.decode("oem", errors="replace"))
 
 
+# ─── UDP endpoints ───────────────────────────────────────────────────────────
+
+
+def udp_key(pid, local_addr, local_port):
+    return "UDP|%s|%s:%s" % (pid, local_addr, local_port)
+
+
+class MIB_UDPROW_OWNER_PID(ctypes.Structure):
+    _fields_ = [
+        ("dwLocalAddr", wintypes.DWORD),
+        ("dwLocalPort", wintypes.DWORD),
+        ("dwOwningPid", wintypes.DWORD),
+    ]
+
+
+def _load_udp_table_function():
+    api = ctypes.WinDLL("iphlpapi", use_last_error=True)
+    function = api.GetExtendedUdpTable
+    # DWORD GetExtendedUdpTable(PVOID, PDWORD, BOOL, ULONG, UDP_TABLE_CLASS, ULONG)
+    function.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(wintypes.DWORD),
+        wintypes.BOOL,
+        wintypes.ULONG,
+        ctypes.c_int,
+        wintypes.ULONG,
+    ]
+    function.restype = wintypes.ULONG
+    return function
+
+
+try:
+    _get_extended_udp_table = _load_udp_table_function()
+except (AttributeError, OSError):
+    _get_extended_udp_table = None
+
+
+def parse_udp_rows(raw, count):
+    """Walk MIB_UDPROW_OWNER_PID rows stored after the 4-byte table count."""
+    rows = []
+    row_size = ctypes.sizeof(MIB_UDPROW_OWNER_PID)
+    for index in range(count):
+        offset = 4 + index * row_size
+        if offset + row_size > len(raw):
+            raise CollectorError(
+                "UDP table is truncated: row %s of %s does not fit in %s bytes"
+                % (index, count, len(raw))
+            )
+        entry = MIB_UDPROW_OWNER_PID.from_buffer_copy(raw, offset)
+        port = socket.ntohs(entry.dwLocalPort)
+        if port <= 0:
+            continue
+        rows.append(
+            {
+                "pid": int(entry.dwOwningPid),
+                "local_addr": socket.inet_ntoa(struct.pack("<I", entry.dwLocalAddr)),
+                "local_port": port,
+            }
+        )
+    return rows
+
+
+def get_all_udp_endpoints():
+    if _get_extended_udp_table is None:
+        raise CollectorError("IP Helper API is unavailable (Windows only)")
+    table_function = _get_extended_udp_table
+    size = wintypes.DWORD(0)
+    code = table_function(None, ctypes.byref(size), False, AF_INET, UDP_TABLE_OWNER_PID, 0)
+    if code not in (0, ERROR_INSUFFICIENT_BUFFER):
+        raise CollectorError("GetExtendedUdpTable size query failed with code %s" % code)
+    if size.value < 4:
+        if code == 0:
+            return []
+        raise CollectorError("GetExtendedUdpTable reported an unusable table size")
+
+    raw = b""
+    for attempt in range(2):
+        buffer = ctypes.create_string_buffer(size.value)
+        code = table_function(buffer, ctypes.byref(size), False, AF_INET, UDP_TABLE_OWNER_PID, 0)
+        if code == 0:
+            raw = buffer.raw[: len(buffer)]
+            break
+        if code != ERROR_INSUFFICIENT_BUFFER or attempt == 1:
+            raise CollectorError("GetExtendedUdpTable failed with code %s" % code)
+    count = struct.unpack_from("<I", raw, 0)[0]
+    return parse_udp_rows(raw, count)
+
+
 # ─── export ──────────────────────────────────────────────────────────────────
 
 
@@ -266,20 +364,25 @@ class MonitorWorker(threading.Thread):
         stop_event,
         process_snapshot=collect_process_snapshot,
         tcp_collector=get_all_tcp_connections,
+        udp_collector=get_all_udp_endpoints,
+        include_udp=True,
         event_source_factory=None,
     ):
         super().__init__(name="connection-monitor-worker", daemon=True)
         self.process_name = process_name
         self.interval = interval
         self.include_children = include_children
+        self.include_udp = include_udp
         self.out_queue = out_queue
         self.command_queue = command_queue
         self.stop_event = stop_event
         self.process_snapshot = process_snapshot
         self.tcp_collector = tcp_collector
+        self.udp_collector = udp_collector
         self.event_source_factory = event_source_factory
 
         self.sockets = OrderedDict()
+        self.udp = OrderedDict()
         self.truncated = False
         self.event_source = None
         self.event_seen = {}
@@ -306,6 +409,7 @@ class MonitorWorker(threading.Thread):
                 "type": "stats",
                 "data": {
                     "sockets": len(self.sockets),
+                    "udp": len(self.udp),
                     "active": active_count,
                     "target": len(target_pids),
                     "tracked": len(tracked_pids),
@@ -319,6 +423,7 @@ class MonitorWorker(threading.Thread):
 
     def reset_session(self):
         self.sockets.clear()
+        self.udp.clear()
         self.truncated = False
         self.event_seen.clear()
         self.target_seen.clear()
@@ -400,6 +505,51 @@ class MonitorWorker(threading.Thread):
                 % (pid_label, prefix, remote_ip, remote_port, local, label, suffix),
             )
         return active
+
+    def _collect_udp(self, tracked, target):
+        """Local UDP endpoints of the tracked processes; no peer or state is invented."""
+        try:
+            endpoints = self.udp_collector()
+        except CollectorError as exc:
+            self._emit_error("UDP snapshot", exc)
+            return
+        except Exception as exc:  # noqa: BLE001 - report and keep the loop alive
+            self._emit_error("UDP snapshot", exc)
+            return
+
+        current = set()
+        for endpoint in endpoints:
+            pid = endpoint.get("pid") or 0
+            if pid not in tracked:
+                continue
+            address = endpoint.get("local_addr") or "?"
+            port = endpoint.get("local_port") or 0
+            if not port:
+                continue
+            key = udp_key(pid, address, port)
+            current.add(key)
+            if key in self.udp:
+                continue
+            if len(self.udp) >= MAX_SOCKETS:
+                if not self.truncated:
+                    self.truncated = True
+                    self._emit_log(
+                        "info",
+                        "Socket limit reached (%s); further endpoints are not counted."
+                        % MAX_SOCKETS,
+                    )
+                continue
+            self.udp[key] = True
+            is_child = pid not in target
+            pid_label = "PID=%s" % pid + (" [child]" if is_child else "")
+            self._emit_log(
+                "child" if is_child else "udp",
+                "UDP  %s  %s:%s  (local endpoint, peer not reported)"
+                % (pid_label, address, port),
+            )
+        for key in list(self.udp):
+            if key not in current:
+                self.udp.pop(key, None)
 
     # event source ---------------------------------------------------------
 
@@ -519,6 +669,8 @@ class MonitorWorker(threading.Thread):
                 self.tracked_pids = tracked
                 self._prune_caches()
                 active = self._collect_tcp(tracked, target_pids)
+                if self.include_udp:
+                    self._collect_udp(tracked, target_pids)
                 self._emit_stats(target_pids, tracked, len(active))
 
                 pause = self.interval - (time.monotonic() - cycle_start)
@@ -540,7 +692,7 @@ class MonitorWorker(threading.Thread):
 
 
 class ProcessNetworkMonitor:
-    TAGS = ("time", "tcp", "new", "info", "child", "warn", "target", "error")
+    TAGS = ("time", "tcp", "udp", "new", "info", "child", "warn", "target", "error")
 
     def __init__(self, root):
         self.root = root
@@ -595,6 +747,11 @@ class ProcessNetworkMonitor:
             side=tk.LEFT, padx=(12, 0)
         )
 
+        self.var_udp = tk.BooleanVar(value=True)
+        ttk.Checkbutton(row1, text="UDP endpoints", variable=self.var_udp).pack(
+            side=tk.LEFT, padx=(8, 0)
+        )
+
         row2 = ttk.Frame(selection)
         row2.pack(fill=tk.X, pady=(4, 0))
         self.lbl_pids = ttk.Label(row2, text="PIDs: -", style="Gray.TLabel")
@@ -621,7 +778,7 @@ class ProcessNetworkMonitor:
         stats = ttk.Frame(self.root, padding=4)
         stats.pack(fill=tk.X, padx=8)
         self.lbl_stats = ttk.Label(
-            stats, text="Sockets: 0 | Active now: 0 | PIDs: 0 (target: 0)"
+            stats, text="Sockets: 0 | UDP: 0 | Active now: 0 | PIDs: 0 (target: 0)"
         )
         self.lbl_stats.pack(side=tk.LEFT)
 
@@ -630,8 +787,9 @@ class ProcessNetworkMonitor:
         ttk.Label(
             limits,
             text=(
-                "Scope: IPv4 TCP only. Each line starts with the peer the process connects to; "
-                "the requested domain is not visible in socket data."
+                "Scope: IPv4 TCP states and IPv4 UDP local endpoints. A UDP line has no "
+                "peer or state because Windows does not report them; the requested domain "
+                "is not visible in socket data."
             ),
             style="Gray.TLabel",
             wraplength=1000,
@@ -652,6 +810,7 @@ class ProcessNetworkMonitor:
         self.log_text.pack(fill=tk.BOTH, expand=True)
         self.log_text.tag_config("time", foreground="#6a9955")
         self.log_text.tag_config("tcp", foreground="#569cd6")
+        self.log_text.tag_config("udp", foreground="#4fc1ff")
         self.log_text.tag_config("new", foreground="#4ec9b0")
         self.log_text.tag_config("info", foreground="#808080")
         self.log_text.tag_config("child", foreground="#c586c0")
@@ -762,10 +921,12 @@ class ProcessNetworkMonitor:
         self.out_queue = queue.Queue()
         self.command_queue = queue.Queue()
         include_children = bool(self.var_children.get())
+        include_udp = bool(self.var_udp.get())
         self.worker = MonitorWorker(
             process_name=name,
             interval=interval,
             include_children=include_children,
+            include_udp=include_udp,
             out_queue=self.out_queue,
             command_queue=self.command_queue,
             stop_event=self.stop_event,
@@ -776,9 +937,9 @@ class ProcessNetworkMonitor:
         self.btn_start.config(state=tk.DISABLED)
         self.btn_stop.config(state=tk.NORMAL)
         self.lbl_status.config(text="Monitoring...", style="Green.TLabel")
-        self.lbl_stats.config(text="Sockets: 0 | Active now: 0 | PIDs: 0 (target: 0)")
-        self._append("info", "Session start: filter=%r, every %gs, child procs=%s" % (name, interval, include_children))
-        self._append("info", "Only outgoing TCP sockets of the selected processes are logged; the requested domain is not visible.")
+        self.lbl_stats.config(text="Sockets: 0 | UDP: 0 | Active now: 0 | PIDs: 0 (target: 0)")
+        self._append("info", "Session start: filter=%r, every %gs, child procs=%s, UDP endpoints=%s" % (name, interval, include_children, include_udp))
+        self._append("info", "TCP states are confirmed; UDP lines show the local endpoint only - Windows reports no peer or state for it.")
 
     def _make_event_source(self):
         """Live trace source; imported here so the window works without it."""
@@ -832,7 +993,7 @@ class ProcessNetworkMonitor:
             self.events.clear()
             self.last_stats = {}
             self._clear_log_widget()
-            self.lbl_stats.config(text="Sockets: 0 | Active now: 0 | PIDs: 0 (target: 0)")
+            self.lbl_stats.config(text="Sockets: 0 | UDP: 0 | Active now: 0 | PIDs: 0 (target: 0)")
         elif kind == "stopped":
             self.worker = None
             self.stop_event = None
@@ -843,8 +1004,9 @@ class ProcessNetworkMonitor:
 
     def _update_stats(self):
         data = self.last_stats
-        text = "Sockets: %s | Active now: %s | PIDs: %s (target: %s)" % (
+        text = "Sockets: %s | UDP: %s | Active now: %s | PIDs: %s (target: %s)" % (
             data.get("sockets", 0),
+            data.get("udp", 0),
             data.get("active", 0),
             data.get("tracked", 0),
             data.get("target", 0),
@@ -881,7 +1043,7 @@ class ProcessNetworkMonitor:
         self.events.clear()
         self.last_stats = {}
         self._clear_log_widget()
-        self.lbl_stats.config(text="Sockets: 0 | Active now: 0 | PIDs: 0 (target: 0)")
+        self.lbl_stats.config(text="Sockets: 0 | UDP: 0 | Active now: 0 | PIDs: 0 (target: 0)")
         if self.worker is not None:
             self.command_queue.put("clear")
 

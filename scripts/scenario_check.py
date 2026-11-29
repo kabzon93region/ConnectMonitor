@@ -60,6 +60,9 @@ except OSError as exc:
     print("refused as expected: %s" % exc)
 sock = socket.create_connection(("127.0.0.1", open_port), timeout=2.0)
 print("connected", sock.getsockname())
+udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+udp.bind(("127.0.0.1", 0))
+print("udp-bound", udp.getsockname())
 sys.stdout.flush()
 time.sleep(8)
 """
@@ -128,17 +131,24 @@ def main():
     refused_seen = any(":%s " % refused_port in line for line in child_lines)
     dns_lines = [m["text"] for m in logs if m["text"].startswith("DNS")]
     udp_lines = [m["text"] for m in logs if m["text"].startswith("UDP")]
+    child_udp = [line for line in udp_lines if ("PID=%s " % child.pid) in line]
+    udp_has_no_state = all(
+        "connected" not in line and "attempting" not in line and "local endpoint" in line
+        for line in child_udp
+    )
 
     LOGGER.info("child tcp lines=%s", child_lines)
-    LOGGER.info("check connected=%s refused_absent=%s dns_absent=%s udp_absent=%s",
-                connected_seen, not refused_seen, not dns_lines, not udp_lines)
+    LOGGER.info("child udp lines=%s", child_udp)
+    LOGGER.info("check connected=%s refused_absent=%s dns_absent=%s child_udp=%s udp_no_state=%s",
+                connected_seen, not refused_seen, not dns_lines, bool(child_udp), udp_has_no_state)
     LOGGER.info("collector errors=%s stats=%s", len(errors), stats[-1] if stats else None)
 
     checks = {
         "connected socket reported": connected_seen,
         "refused attempt absent (documented gap)": not refused_seen,
         "no DNS lines": not dns_lines,
-        "no UDP lines": not udp_lines,
+        "UDP endpoint of the child reported": bool(child_udp),
+        "UDP line claims no state": udp_has_no_state,
         "no collector errors": not errors,
         "worker stopped": not alive,
         "stats received": bool(stats),
