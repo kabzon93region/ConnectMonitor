@@ -1,2 +1,5 @@
 # Keep text files in LF so diffs stay stable across Windows editors.
 * text=auto eol=lf
+# Batch files must keep Windows line endings: cmd.exe parses them line by line.
+*.cmd text eol=crlf
+*.bat text eol=crlf
