@@ -14,11 +14,12 @@
 |---|---|
 | Зависимости | `python -m pip install psutil` (уже установлен 7.2.2) |
 | Синтаксис | `python -m py_compile ConnectMonitor.py` → код 0 |
-| Тесты | `python tests\run_tests.py` → 52 теста, код 0; лог в `%TEMP%\connectmonitor-tests\` |
+| Тесты | `python tests\run_tests.py` → 59 тестов, код 0; лог в `%TEMP%\connectmonitor-tests\` |
 | Живая проверка | `python scripts\smoke_check.py python 5` → снимок TCP и цикл сбора, код 0 |
 | Контрольные сценарии | `python scripts\scenario_check.py` → отказ, успешное подключение, отсутствие DNS/UDP-строк, код 0 |
 | Проверка источника ETW | `python scripts\etw_probe.py` (нужны права на трассировку; отказ = код 2) |
 | Разбор трассы | `python scripts\etw_analyze.py <файл.etl или .xml>` → записи подключений и коды |
+| Живой поток событий | `python scripts\etw_stream.py 10` (нужны права; отказ = код 2) |
 | Запуск | `python ConnectMonitor.py` (открывает окно, права администратора расширяют видимость) |
 
 - `pytest` не установлен; тесты на стандартном `unittest`, без новых зависимостей.
@@ -30,8 +31,9 @@
 ```
 ConnectMonitor.py   точка входа: окно, снимок TCP, журнал, экспорт
 etw_events.py       разбор событий Winsock-AFD: связка сокет -> процесс, состояние
+etw_live.py         мост к ETW: сессия, реальный приём событий, чтение полей
 tests/              тесты без GUI: разбор вывода, потомки, цикл сбора, события
-scripts/            smoke_check.py, scenario_check.py - проверки; etw_probe.py, etw_analyze.py - трасса
+scripts/            проверки (smoke, scenario), трасса (etw_probe, etw_analyze, etw_stream)
 docs/superpowers/specs/   проект изменений (журнал подтверждённых подключений)
 .dsh/tasks/         история анализа (AUD-001…AUD-008), не удалять
 logs/               логи прогонов при ручном запуске, в Git не попадает
