@@ -44,7 +44,9 @@ MAX_EVENTS = 20000
 MAX_LOG_LINES = 20000
 DRAIN_INTERVAL_MS = 150
 EVENT_DEDUPE_SECONDS = 5.0
+TARGET_DEDUPE_SECONDS = 60.0
 EVENT_PROVIDER_GUID = "e53c6823-7bb8-44bb-90dc-3f86090d48a6"
+DNS_PROVIDER_GUID = "1c95126e-7eea-49a9-a3fe-a378b03ddb4d"
 EVENT_SESSION_NAME = "ConnectMonitorLive"
 
 # Only these states show an outgoing attempt worth reporting.
@@ -55,10 +57,11 @@ STATE_LABELS = {
 
 LIMITATIONS = (
     "Line order: process -> peer it connects to (local socket) -> confirmed state.",
+    "TARGET lines are DNS queries made by the selected process itself; the shared system cache is never read.",
     "TCP only: IPv4, states ESTABLISHED and SYN_SENT, one snapshot per interval.",
     "The requested target (domain, URL, host from the application) is not in socket data; "
     "the peer address is the confirmed socket target, not the requested domain.",
-    "A refused or timed-out attempt leaves no socket, so a missing line is not proof that nothing was tried.",
+    "A refused or timed-out attempt is shown only when the connection event source reports it.",
     "connected means the TCP connection is established; login, the request and the server answer are not observed.",
 )
 
@@ -278,8 +281,9 @@ class MonitorWorker(threading.Thread):
         self.truncated = False
         self.event_source = None
         self.event_seen = {}
-        self.event_seen_serial = {}
+        self.target_seen = {}
         self._normalizer = etw_events.ConnectNormalizer()
+        self._dns = etw_events.DnsNormalizer()
         self.target_pids = set()
         self.tracked_pids = set()
 
@@ -315,6 +319,8 @@ class MonitorWorker(threading.Thread):
         self.sockets.clear()
         self.truncated = False
         self.event_seen.clear()
+        self.target_seen.clear()
+        self._dns = etw_events.DnsNormalizer()
 
     def _handle_commands(self):
         while True:
@@ -384,10 +390,12 @@ class MonitorWorker(threading.Thread):
                     continue
                 suffix = "  (was %s)" % previous
             tag = "child" if is_child else ("new" if is_new else "info")
+            name = self._dns.name_for(pid, remote_ip)
+            prefix = ("%s -> " % name) if name else "-> "
             self._emit_log(
                 tag,
-                "TCP  %s  -> %s:%s  (local %s)  %s%s"
-                % (pid_label, remote_ip, remote_port, local, label, suffix),
+                "TCP  %s  %s%s:%s  (local %s)  %s%s"
+                % (pid_label, prefix, remote_ip, remote_port, local, label, suffix),
             )
         return active
 
@@ -414,6 +422,9 @@ class MonitorWorker(threading.Thread):
     def _on_event(self, event):
         """Callback from the trace thread: keep it short and never raise."""
         try:
+            if event.get("id") in etw_events.DNS_IDS:
+                self._on_dns_event(self._dns.feed(event))
+                return
             record = self._normalizer.feed(event)
         except Exception:  # noqa: BLE001 - a broken event must not stop the trace
             return
@@ -442,6 +453,26 @@ class MonitorWorker(threading.Thread):
             "warn",
             "TCP  %s  -> %s  %s  (connect event, no local socket seen)"
             % (pid_label, target, result),
+        )
+
+    def _on_dns_event(self, record):
+        if not record:
+            return
+        pid = record.get("pid")
+        if pid not in self.tracked_pids or record.get("phase") != "query":
+            return
+        name = record.get("name")
+        key = (pid, name)
+        now = time.monotonic()
+        last = self.target_seen.get(key)
+        if last is not None and now - last < TARGET_DEDUPE_SECONDS:
+            return
+        self.target_seen[key] = now
+        is_child = pid not in self.target_pids
+        pid_label = "PID=%s" % pid + (" [child]" if is_child else "")
+        self._emit_log(
+            "target",
+            "TARGET  %s  %s  (DNS query made by this process)" % (pid_label, name),
         )
 
     # main loop ------------------------------------------------------------
@@ -488,7 +519,7 @@ class MonitorWorker(threading.Thread):
 
 
 class ProcessNetworkMonitor:
-    TAGS = ("time", "tcp", "new", "info", "child", "warn", "error")
+    TAGS = ("time", "tcp", "new", "info", "child", "warn", "target", "error")
 
     def __init__(self, root):
         self.root = root
@@ -604,6 +635,7 @@ class ProcessNetworkMonitor:
         self.log_text.tag_config("info", foreground="#808080")
         self.log_text.tag_config("child", foreground="#c586c0")
         self.log_text.tag_config("warn", foreground="#d7ba7d")
+        self.log_text.tag_config("target", foreground="#9cdcfe")
         self.log_text.tag_config("error", foreground="#f48771")
 
     # process discovery ----------------------------------------------------
@@ -731,7 +763,11 @@ class ProcessNetworkMonitor:
         """Live trace source; imported here so the window works without it."""
         import etw_live
 
-        return etw_live.LiveTrace(EVENT_SESSION_NAME, EVENT_PROVIDER_GUID, level=5)
+        return etw_live.LiveTrace(
+            EVENT_SESSION_NAME,
+            [EVENT_PROVIDER_GUID, DNS_PROVIDER_GUID],
+            level=5,
+        )
 
     def stop_monitoring(self):
         if self.worker is None or self.stop_event is None:

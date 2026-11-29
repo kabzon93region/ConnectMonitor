@@ -364,6 +364,68 @@ class EventSourceTests(unittest.TestCase):
         self.assertIn("timed out", warn[0])
 
 
+class TargetEvidenceTests(unittest.TestCase):
+    def setUp(self):
+        self.source = FakeEventSource()
+        self.connections = []
+        self.harness = WorkerHarness(
+            tcp_collector=lambda: list(self.connections),
+            event_source_factory=lambda: self.source,
+        )
+        self.harness.collect(0.15)
+
+    def tearDown(self):
+        self.harness.finish()
+
+    def test_dns_query_of_selected_process_is_a_target_line(self):
+        self.source.emit(
+            [
+                {
+                    "id": 3006,
+                    "pid": 100,
+                    "data": {"QueryName": "api.example.test", "QueryType": "1"},
+                }
+            ]
+        )
+        messages = self.harness.collect(0.25)
+
+        target = [m["text"] for m in messages if m.get("kind") == "target"]
+        self.assertEqual(len(target), 1, target)
+        self.assertIn("TARGET  PID=100  api.example.test", target[0])
+        self.assertIn("DNS query made by this process", target[0])
+
+    def test_dns_query_of_other_process_is_ignored(self):
+        self.source.emit(
+            [
+                {
+                    "id": 3006,
+                    "pid": 999,
+                    "data": {"QueryName": "other.example.test", "QueryType": "1"},
+                }
+            ]
+        )
+        messages = self.harness.collect(0.25)
+
+        self.assertEqual([m for m in messages if m.get("kind") == "target"], [])
+
+    def test_resolved_name_prefixes_the_connection(self):
+        self.source.emit(
+            [
+                {
+                    "id": 3008,
+                    "pid": 100,
+                    "data": {"QueryName": "api.example.test", "QueryResults": "203.0.113.5"},
+                }
+            ]
+        )
+        self.connections.append(connection(remote="203.0.113.5"))
+        messages = self.harness.collect(0.35)
+
+        tcp_lines = logs(messages, "TCP")
+        self.assertEqual(len(tcp_lines), 1, tcp_lines)
+        self.assertIn("api.example.test -> 203.0.113.5:443", tcp_lines[0])
+
+
 class BrokenEventSourceTests(unittest.TestCase):
     def test_unavailable_source_is_reported_once(self):
         harness = WorkerHarness(event_source_factory=lambda: BrokenEventSource())

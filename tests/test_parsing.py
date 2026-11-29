@@ -103,9 +103,10 @@ class ExportTests(unittest.TestCase):
         self.assertIn("Journal (1 lines)", text)
         self.assertTrue(text.endswith("\n"))
 
-    def test_export_has_no_dns_section(self):
+    def test_export_explains_that_dns_is_process_attributed(self):
         text = cm.build_export_text("demo", set(), "-", {}, [])
-        self.assertNotIn("DNS", text)
+        self.assertIn("shared system cache is never read", text)
+        self.assertNotIn("system cache, not this process", text)
 
 
 if __name__ == "__main__":

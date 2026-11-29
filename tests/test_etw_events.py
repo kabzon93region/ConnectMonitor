@@ -143,5 +143,42 @@ class NormalizerTests(unittest.TestCase):
         self.assertIsNone(record["result"])
 
 
+class DnsTests(unittest.TestCase):
+    def test_query_event(self):
+        record = etw.DnsNormalizer().feed(
+            {"id": 3006, "pid": 100, "data": {"QueryName": "api.example.test.", "QueryType": "1"}}
+        )
+        self.assertEqual(record["name"], "api.example.test")
+        self.assertEqual(record["phase"], "query")
+        self.assertEqual(record["pid"], 100)
+
+    def test_response_event_keeps_address(self):
+        normalizer = etw.DnsNormalizer()
+        record = normalizer.feed(
+            {
+                "id": 3008,
+                "pid": 100,
+                "data": {"QueryName": "api.example.test", "QueryResults": "203.0.113.5;2001:db8::1"},
+            }
+        )
+        self.assertEqual(record["phase"], "response")
+        self.assertEqual(record["address"], "203.0.113.5")
+        self.assertEqual(normalizer.name_for(100, "203.0.113.5"), "api.example.test")
+        self.assertIsNone(normalizer.name_for(101, "203.0.113.5"))
+
+    def test_non_host_values_are_rejected(self):
+        normalizer = etw.DnsNormalizer()
+        for value in ("", "1.2.3.4", "no-dot", "two words.test", "x" * 300):
+            with self.subTest(value=value):
+                self.assertIsNone(
+                    normalizer.feed({"id": 3006, "pid": 1, "data": {"QueryName": value}})
+                )
+
+    def test_missing_pid_is_ignored(self):
+        self.assertIsNone(
+            etw.DnsNormalizer().feed({"id": 3006, "data": {"QueryName": "a.test"}})
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

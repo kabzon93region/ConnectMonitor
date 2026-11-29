@@ -181,3 +181,84 @@ class ConnectNormalizer:
             "event_id": event_id,
             "endpoint": endpoint,
         }
+
+
+# ─── DNS client events: names requested by the process itself ────────────────
+
+DNS_QUERY_EVENTS = {3001, 3006}
+DNS_RESULT_EVENTS = {3008, 3013, 3018, 3020}
+DNS_IDS = DNS_QUERY_EVENTS | DNS_RESULT_EVENTS
+HOSTNAME_RE = None
+
+
+def _hostname(value):
+    """Keep names that look like a host name, not an option string or an address."""
+    text = (value or "").strip().rstrip(".")
+    if not text or len(text) > 254:
+        return None
+    if any(ch.isspace() for ch in text):
+        return None
+    if "." not in text and text.lower() != "localhost":
+        return None
+    allowed = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_")
+    if not set(text) <= allowed:
+        return None
+    if text.replace(".", "").isdigit():
+        return None
+    return text
+
+
+def first_ipv4(text):
+    for token in str(text or "").replace(",", ";").split(";"):
+        candidate = token.strip()
+        parts = candidate.split(".")
+        if len(parts) == 4 and all(part.isdigit() and 0 <= int(part) <= 255 for part in parts):
+            return candidate
+    return None
+
+
+class DnsNormalizer:
+    """Turns DNS client events of a process into requested-name records.
+
+    Only events emitted by the process itself are used: the shared resolver cache is
+    never read, so a name is attributed only when that process asked for it.
+    """
+
+    def __init__(self):
+        self.by_ip = {}
+
+    def feed(self, event):
+        event_id = event.get("id")
+        if event_id not in DNS_IDS:
+            return None
+        data = event.get("data") or {}
+        pid = event.get("pid")
+        if pid is None:
+            pid = parse_status(data.get("ProcessId"))
+        if pid is None:
+            return None
+        name = _hostname(data.get("QueryName"))
+        if not name:
+            return None
+        if event_id in DNS_QUERY_EVENTS:
+            return {
+                "pid": pid,
+                "name": name,
+                "phase": "query",
+                "address": None,
+                "status": None,
+            }
+        address = first_ipv4(data.get("QueryResults"))
+        if address:
+            self.by_ip[(pid, address)] = name
+        return {
+            "pid": pid,
+            "name": name,
+            "phase": "response",
+            "address": address,
+            "status": parse_status(data.get("Status")),
+        }
+
+    def name_for(self, pid, address):
+        return self.by_ip.get((pid, address))
+

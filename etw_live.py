@@ -335,8 +335,12 @@ def guid_from_string(text):
     return value
 
 
-def start_session(name, provider_guid, level=5, keywords=0xFFFFFFFFFFFFFFFF):
-    """Create and start a real-time session; raise EtwError with the Win32 code."""
+def start_session(name, providers):
+    """Create and start a real-time session with one or more providers enabled.
+
+    providers: iterable of (guid_text, level, keywords).
+    Raises EtwError with the Win32 code; the caller keeps working without the source.
+    """
     api = _advapi()
     buffer, properties = _session_buffer(name)
     properties.contents.LogFileMode = EVENT_TRACE_REAL_TIME_MODE
@@ -345,21 +349,24 @@ def start_session(name, provider_guid, level=5, keywords=0xFFFFFFFFFFFFFFFF):
     code = api.StartTraceW(ctypes.byref(handle), name, buffer)
     if code != ERROR_SUCCESS:
         raise EtwError("StartTrace failed with %s" % code, code)
-    guid = guid_from_string(provider_guid)
-    code = api.EnableTraceEx2(
-        handle.value,
-        ctypes.byref(guid),
-        EVENT_CONTROL_CODE_ENABLE_PROVIDER,
-        level,
-        keywords,
-        0,
-        0,
-        0,
-        None,
-    )
-    if code != ERROR_SUCCESS:
-        stop_session(name, handle.value)
-        raise EtwError("EnableTraceEx2 failed with %s" % code, code)
+    for guid_text, level, keywords in providers:
+        guid = guid_from_string(guid_text)
+        code = api.EnableTraceEx2(
+            handle.value,
+            ctypes.byref(guid),
+            EVENT_CONTROL_CODE_ENABLE_PROVIDER,
+            level,
+            keywords,
+            0,
+            0,
+            0,
+            None,
+        )
+        if code != ERROR_SUCCESS:
+            stop_session(name, handle.value)
+            raise EtwError(
+                "EnableTraceEx2 failed for %s with %s" % (guid_text, code), code
+            )
     return handle.value
 
 
@@ -388,10 +395,11 @@ class TdhReader:
         ]
         self.tdh.TdhGetProperty.restype = wintypes.ULONG
 
-    def raw(self, record, name, size=64):
+    def raw(self, record, name, size=64, index=0):
         wide = ctypes.create_unicode_buffer(name)
         descriptor = PROPERTY_DATA_DESCRIPTOR()
         descriptor.PropertyName = ctypes.cast(wide, ctypes.c_void_p).value
+        descriptor.ArrayIndex = index
         buffer = (ctypes.c_ubyte * size)()
         code = self.tdh.TdhGetProperty(
             record, 0, None, 1, ctypes.byref(descriptor), size, buffer
@@ -414,6 +422,14 @@ class TdhReader:
         value = self.uint(record, name, 8)
         return None if value is None else "0x%X" % value
 
+    def text(self, record, name, size=512, index=0):
+        """Unicode property; empty text means the field was absent."""
+        raw = self.raw(record, name, size, index)
+        if raw is None:
+            return None
+        text = raw.decode("utf-16-le", errors="ignore").split("\x00", 1)[0].strip()
+        return text or None
+
     def address(self, record, name="Address"):
         raw = self.raw(record, name, 64)
         if raw is None:
@@ -429,32 +445,29 @@ class TdhReader:
         return ".".join(str(part) for part in raw[:4])
 
 
+DNS_EVENT_IDS = (3006, 3008, 3013, 3018, 3020)
+
+
 class LiveTrace:
-    """Real-time AFD trace: start, stream events, stop.
+    """Real-time AFD and DNS trace: start, stream events, stop.
 
     process() blocks until the session is stopped, so call it from a worker thread.
     Event fields are read inside the callback, while the record is still valid.
     """
 
-    FIELDS = ("ProcessId", "Endpoint", "Status", "Address", "Port", "AddressLen")
-
-    def __init__(self, name, provider_guid, level=5, keywords=0xFFFFFFFFFFFFFFFF):
+    def __init__(self, name, providers, level=5, keywords=0xFFFFFFFFFFFFFFFF):
         self.name = name
-        self.provider_guid = provider_guid
-        self.level = level
-        self.keywords = keywords
+        if isinstance(providers, str):
+            providers = [providers]
+        self.providers = [(guid, level, keywords) for guid in providers]
         self.session_handle = 0
         self.trace_handle = INVALID_HANDLE_VALUE
-        self._logfile = None
-        self._callback = None
         self._reader = TdhReader()
         self.on_event = None
 
     def start(self, on_event):
         self.on_event = on_event
-        self.session_handle = start_session(
-            self.name, self.provider_guid, self.level, self.keywords
-        )
+        self.session_handle = start_session(self.name, self.providers)
         try:
             self._open()
         except EtwError:
@@ -499,31 +512,41 @@ class LiveTrace:
         self.trace_handle = handle
 
     def _dispatch(self, record):
-        event_id = record.contents.EventHeader.EventDescriptor.Id
-        data = {}
-        process_id = self._reader.pointer_value(record, "ProcessId")
-        if process_id is not None:
-            data["ProcessId"] = str(int(process_id, 16))
-        endpoint = self._reader.pointer_value(record, "Endpoint")
-        if endpoint is not None:
-            data["Endpoint"] = endpoint
-        status = self._reader.uint(record, "Status", 4)
-        if status is not None:
-            data["Status"] = str(ctypes.c_uint32(status).value)
-        address = self._reader.address(record)
-        if address is not None:
-            data["Address"] = address
-        port = self._reader.uint(record, "Port", 2)
-        if port is not None:
-            data["Port"] = str(port)
+        header = record.contents.EventHeader
+        event_id = header.EventDescriptor.Id
+        data = {"ProcessId": str(header.ProcessId)}
+        if event_id in DNS_EVENT_IDS:
+            name = self._reader.text(record, "QueryName")
+            if name:
+                data["QueryName"] = name
+            query_type = self._reader.uint(record, "QueryType", 2)
+            if query_type is not None:
+                data["QueryType"] = str(query_type)
+            status = self._reader.uint(record, "Status", 4)
+            if status is not None:
+                data["Status"] = str(status)
+            result = self._reader.text(record, "QueryResults", 512)
+            if result:
+                data["QueryResults"] = result
+        else:
+            endpoint = self._reader.pointer_value(record, "Endpoint")
+            if endpoint is not None:
+                data["Endpoint"] = endpoint
+            status = self._reader.uint(record, "Status", 4)
+            if status is not None:
+                data["Status"] = str(ctypes.c_uint32(status).value)
+            address = self._reader.address(record)
+            if address is not None:
+                data["Address"] = address
+            port = self._reader.uint(record, "Port", 2)
+            if port is not None:
+                data["Port"] = str(port)
         if self.on_event is not None:
-            self.on_event({"id": event_id, "data": data})
+            self.on_event({"id": event_id, "pid": header.ProcessId, "data": data})
 
     def process(self):
         api = _advapi()
-        code = api.ProcessTrace(
-            ctypes.c_ulonglong(self.trace_handle), None, 1, None
-        )
+        code = api.ProcessTrace(ctypes.c_ulonglong(self.trace_handle), None, 1, None)
         if code != ERROR_SUCCESS:
             raise EtwError("ProcessTrace failed with %s" % code, code)
 
