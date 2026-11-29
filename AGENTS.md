@@ -16,6 +16,7 @@
 | Синтаксис | `python -m py_compile ConnectMonitor.py` → код 0 |
 | Тесты | `python tests\run_tests.py` → 32 теста, код 0; лог в `%TEMP%\connectmonitor-tests\` |
 | Живая проверка | `python scripts\smoke_check.py python 5` → снимок TCP и цикл сбора, код 0 |
+| Контрольные сценарии | `python scripts\scenario_check.py` → отказ, успешное подключение, отсутствие DNS/UDP-строк, код 0 |
 | Проверка источника ETW | `python scripts\etw_probe.py` (нужны права на трассировку; отказ = код 2) |
 | Запуск | `python ConnectMonitor.py` (открывает окно, права администратора расширяют видимость) |
 
@@ -28,7 +29,7 @@
 ```
 ConnectMonitor.py   единственный исходник (окно + сборщик + журнал + экспорт)
 tests/              тесты без GUI: разбор вывода, потомки, цикл сбора, состояние сокета
-scripts/            smoke_check.py - живая проверка; etw_probe.py - проверка источника событий
+scripts/            smoke_check.py, scenario_check.py - проверки; etw_probe.py - источник событий
 docs/superpowers/specs/   проект изменений (журнал подтверждённых подключений)
 .dsh/tasks/         история анализа (AUD-001…AUD-008), не удалять
 logs/               логи прогонов при ручном запуске, в Git не попадает
