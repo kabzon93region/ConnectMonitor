@@ -99,7 +99,7 @@ class WorkerTests(unittest.TestCase):
         tcp_lines = logs(messages, "TCP")
         self.assertEqual(len(tcp_lines), 1, tcp_lines)
         self.assertIn("PID=100", tcp_lines[0])
-        self.assertIn("127.0.0.1:50000 -> 203.0.113.5:443", tcp_lines[0])
+        self.assertIn("-> 203.0.113.5:443  (local 127.0.0.1:50000)", tcp_lines[0])
         self.assertIn("connected", tcp_lines[0])
         self.assertFalse(alive)
         self.assertTrue(any(message.get("type") == "stopped" for message in messages))

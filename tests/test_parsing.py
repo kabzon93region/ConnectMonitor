@@ -81,7 +81,13 @@ class StateLabelTests(unittest.TestCase):
 
 class ExportTests(unittest.TestCase):
     def test_export_describes_limits_and_journal(self):
-        events = [("12:00:00", "tcp", "TCP  PID=42  127.0.0.1:50000 -> 203.0.113.5:443  connected")]
+        events = [
+            (
+                "12:00:00",
+                "tcp",
+                "TCP  PID=42  -> 203.0.113.5:443  (local 127.0.0.1:50000)  connected",
+            )
+        ]
         text = cm.build_export_text(
             "demo",
             {42},
@@ -93,7 +99,7 @@ class ExportTests(unittest.TestCase):
         self.assertIn("Target PIDs at export: 42", text)
         self.assertIn("Sockets seen: 1", text)
         self.assertIn("requested target", text.lower())
-        self.assertIn("127.0.0.1:50000 -> 203.0.113.5:443", text)
+        self.assertIn("-> 203.0.113.5:443  (local 127.0.0.1:50000)", text)
         self.assertIn("Journal (1 lines)", text)
         self.assertTrue(text.endswith("\n"))
 

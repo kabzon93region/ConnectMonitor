@@ -49,9 +49,10 @@ STATE_LABELS = {
 }
 
 LIMITATIONS = (
+    "Line order: process -> peer it connects to (local socket) -> confirmed state.",
     "TCP only: IPv4, states ESTABLISHED and SYN_SENT, one snapshot per interval.",
     "The requested target (domain, URL, host from the application) is not in socket data; "
-    "a line shows the local socket and the address it connects to.",
+    "the peer address is the confirmed socket target, not the requested domain.",
     "A refused or timed-out attempt leaves no socket, so a missing line is not proof that nothing was tried.",
     "connected means the TCP connection is established; login, the request and the server answer are not observed.",
 )
@@ -371,8 +372,8 @@ class MonitorWorker(threading.Thread):
             tag = "child" if is_child else ("new" if is_new else "info")
             self._emit_log(
                 tag,
-                "TCP  %s  %s -> %s:%s  %s%s"
-                % (pid_label, local, remote_ip, remote_port, label, suffix),
+                "TCP  %s  -> %s:%s  (local %s)  %s%s"
+                % (pid_label, remote_ip, remote_port, local, label, suffix),
             )
         return active
 
@@ -501,7 +502,7 @@ class ProcessNetworkMonitor:
         ttk.Label(
             limits,
             text=(
-                "Scope: IPv4 TCP only. The address is where the process connects to; "
+                "Scope: IPv4 TCP only. Each line starts with the peer the process connects to; "
                 "the requested domain is not visible in socket data."
             ),
             style="Gray.TLabel",
