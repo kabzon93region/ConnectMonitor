@@ -41,6 +41,7 @@ RESULT_BY_STATUS = {
 }
 
 SOCKADDR_IN_FAMILY = 2
+SOCKADDR_IN6_FAMILY = 23
 
 
 def _local(tag):
@@ -113,8 +114,18 @@ def status_result(code):
 
 
 def parse_address(value, length=None):
-    """Address text -> dotted IPv4 string, or None. Accepts dotted or sockaddr bytes."""
+    """Address value -> IP text, or None. Accepts sockaddr bytes or dotted text."""
     if not value:
+        return None
+    if isinstance(value, (bytes, bytearray)):
+        raw = bytes(value)
+        if len(raw) < 8:
+            return None
+        family = struct.unpack_from("<H", raw, 0)[0]
+        if family == SOCKADDR_IN_FAMILY and len(raw) >= 8:
+            return socket.inet_ntoa(raw[4:8])
+        if family == SOCKADDR_IN6_FAMILY and len(raw) >= 24:
+            return socket.inet_ntop(socket.AF_INET6, raw[8:24])
         return None
     text = str(value).strip()
     parts = text.split(".")
@@ -133,6 +144,12 @@ def parse_address(value, length=None):
 
 
 def parse_port(value):
+    if isinstance(value, (bytes, bytearray)):
+        raw = bytes(value)
+        if len(raw) >= 4 and struct.unpack_from("<H", raw, 0)[0] == SOCKADDR_IN_FAMILY:
+            port = struct.unpack_from(">H", raw, 2)[0]
+            return port if 0 < port < 65536 else None
+        return None
     if value is None or str(value).strip() == "":
         return None
     try:
@@ -172,10 +189,11 @@ class ConnectNormalizer:
         if pid is None:
             return None
         code = parse_status(data.get("Status"))
+        address_value = data.get("Address")
         return {
             "pid": pid,
-            "address": parse_address(data.get("Address"), data.get("AddressLen")),
-            "port": parse_port(data.get("Port")),
+            "address": parse_address(address_value, data.get("AddressLen")),
+            "port": parse_port(data.get("Port")) or parse_port(address_value),
             "status": code,
             "result": status_result(code),
             "event_id": event_id,

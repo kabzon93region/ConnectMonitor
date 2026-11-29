@@ -78,7 +78,7 @@ class DispatchTests(unittest.TestCase):
         return captured[0]
 
     def test_create_event_uses_payload_owner(self):
-        event = self.dispatch(1000, 4, {"Endpoint": "0x10", "ProcessId": 4242})
+        event = self.dispatch(1000, 4, {"Endpoint": "0x10", "ProcessId": "0x1092"})
         self.assertEqual(event["data"]["ProcessId"], "4242")
         self.assertEqual(event["data"]["Endpoint"], "0x10")
 
@@ -86,14 +86,14 @@ class DispatchTests(unittest.TestCase):
         event = self.dispatch(1000, 7, {"Endpoint": "0x10"})
         self.assertEqual(event["data"]["ProcessId"], "7")
 
-    def test_connect_event_keeps_address_and_status(self):
+    def test_connect_event_keeps_sockaddr_and_status(self):
+        sockaddr = b"\x02\x00\x01\xbb" + bytes([203, 0, 113, 5]) + bytes(8)
         event = self.dispatch(
             1018,
             4,
-            {"Endpoint": "0x10", "Status": 0xC0000236, "Address": "203.0.113.5", "Port": 443},
+            {"Endpoint": "0x10", "Status": 0xC0000236, "Address": sockaddr},
         )
-        self.assertEqual(event["data"]["Address"], "203.0.113.5")
-        self.assertEqual(event["data"]["Port"], "443")
+        self.assertEqual(event["data"]["Address"], sockaddr)
         self.assertEqual(int(event["data"]["Status"]), 0xC0000236)
 
     def test_dns_event_uses_header_process(self):

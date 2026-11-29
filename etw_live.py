@@ -431,18 +431,11 @@ class TdhReader:
         return text or None
 
     def address(self, record, name="Address"):
+        """Sockaddr bytes of a binary property; the parser reads family, port and IP."""
         raw = self.raw(record, name, 64)
         if raw is None:
             return None
-        candidate = raw[:32]
-        try:
-            text = candidate.decode("utf-16-le").split("\x00", 1)[0].strip()
-        except UnicodeDecodeError:
-            text = ""
-        parts = text.split(".")
-        if len(parts) == 4 and all(part.isdigit() for part in parts):
-            return text
-        return ".".join(str(part) for part in raw[:4])
+        return raw
 
 
 DNS_EVENT_IDS = (3001, 3006, 3008, 3013, 3018, 3020)
@@ -523,7 +516,9 @@ class LiveTrace:
             query_type = self._reader.uint(record, "QueryType", 2)
             if query_type is not None:
                 data["QueryType"] = str(query_type)
-            status = self._reader.uint(record, "Status", 4)
+            status = self._reader.uint(record, "QueryStatus", 4)
+            if status is None:
+                status = self._reader.uint(record, "Status", 4)
             if status is not None:
                 data["Status"] = str(status)
             result = self._reader.text(record, "QueryResults", 512)
@@ -534,20 +529,17 @@ class LiveTrace:
             if endpoint is not None:
                 data["Endpoint"] = endpoint
             if event_id == AFD_EVENT_CREATE:
-                # The AFD create event names the owning process in its payload; the
-                # record header holds the kernel context, not the caller.
-                owner = self._reader.uint(record, "ProcessId", 4)
+                # The AFD create event names the owning process in its payload (a
+                # pointer-sized value); the record header holds the kernel context.
+                owner = self._reader.pointer_value(record, "ProcessId")
                 if owner is not None:
-                    data["ProcessId"] = str(owner)
+                    data["ProcessId"] = str(int(owner, 0)) if "0x" in owner else owner
             status = self._reader.uint(record, "Status", 4)
             if status is not None:
                 data["Status"] = str(ctypes.c_uint32(status).value)
             address = self._reader.address(record)
             if address is not None:
                 data["Address"] = address
-            port = self._reader.uint(record, "Port", 2)
-            if port is not None:
-                data["Port"] = str(port)
         if self.on_event is not None:
             self.on_event({"id": event_id, "pid": header.ProcessId, "data": data})
 

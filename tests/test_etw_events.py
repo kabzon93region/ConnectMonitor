@@ -91,6 +91,30 @@ class AddressTests(unittest.TestCase):
         raw = struct.pack("<HH", 2, 443) + bytes([203, 0, 113, 5]) + bytes(8)
         self.assertEqual(etw.parse_address(raw.hex()), "203.0.113.5")
 
+    def test_raw_sockaddr_bytes(self):
+        raw = struct.pack("<H", 2) + struct.pack(">H", 443) + bytes([203, 0, 113, 5]) + bytes(8)
+        self.assertEqual(etw.parse_address(raw), "203.0.113.5")
+        self.assertEqual(etw.parse_port(raw), 443)
+
+    def test_ipv6_sockaddr_bytes(self):
+        raw = (
+            struct.pack("<H", 23)
+            + struct.pack(">H", 443)
+            + bytes(4)
+            + bytes.fromhex("20010db8000000000000000000000001")
+        )
+        self.assertEqual(etw.parse_address(raw), "2001:db8::1")
+
+    def test_connect_with_raw_address_gets_port(self):
+        raw = struct.pack("<H", 2) + struct.pack(">H", 8443) + bytes([198, 51, 100, 7]) + bytes(8)
+        normalizer = etw.ConnectNormalizer()
+        normalizer.feed(create_event(endpoint="0x3"))
+        record = normalizer.feed(
+            {"id": 1018, "data": {"Endpoint": "0x3", "Status": "0", "Address": raw}}
+        )
+        self.assertEqual(record["address"], "198.51.100.7")
+        self.assertEqual(record["port"], 8443)
+
     def test_port(self):
         self.assertEqual(etw.parse_port("443"), 443)
         self.assertIsNone(etw.parse_port("0"))
