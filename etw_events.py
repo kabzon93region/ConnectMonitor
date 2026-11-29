@@ -198,7 +198,7 @@ def _hostname(value):
         return None
     if any(ch.isspace() for ch in text):
         return None
-    if "." not in text and text.lower() != "localhost":
+    if not any(ch.isalpha() for ch in text):
         return None
     allowed = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_")
     if not set(text) <= allowed:

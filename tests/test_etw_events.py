@@ -168,11 +168,17 @@ class DnsTests(unittest.TestCase):
 
     def test_non_host_values_are_rejected(self):
         normalizer = etw.DnsNormalizer()
-        for value in ("", "1.2.3.4", "no-dot", "two words.test", "x" * 300):
+        for value in ("", "1.2.3.4", "192.168.1.1.", "two words.test", "x" * 300):
             with self.subTest(value=value):
                 self.assertIsNone(
                     normalizer.feed({"id": 3006, "pid": 1, "data": {"QueryName": value}})
                 )
+
+    def test_single_label_intranet_name_is_kept(self):
+        record = etw.DnsNormalizer().feed(
+            {"id": 3006, "pid": 1, "data": {"QueryName": "intranet-host"}}
+        )
+        self.assertEqual(record["name"], "intranet-host")
 
     def test_missing_pid_is_ignored(self):
         self.assertIsNone(

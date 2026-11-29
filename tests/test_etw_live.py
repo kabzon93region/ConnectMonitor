@@ -46,5 +46,64 @@ class ErrorTests(unittest.TestCase):
         self.assertEqual(str(error), "denied")
 
 
+class DispatchTests(unittest.TestCase):
+    """The record -> dict bridge, with a stub reader instead of TDH."""
+
+    class FakeReader:
+        def __init__(self, values):
+            self.values = values
+
+        def pointer_value(self, record, name):
+            return self.values.get(name)
+
+        def uint(self, record, name, size=4):
+            return self.values.get(name)
+
+        def text(self, record, name, size=512, index=0):
+            return self.values.get(name)
+
+        def address(self, record):
+            return self.values.get("Address")
+
+    def dispatch(self, event_id, header_pid, values):
+        trace = etw_live.LiveTrace("ConnectMonitorTest", ["e53c6823-7bb8-44bb-90dc-3f86090d48a6"])
+        trace._reader = self.FakeReader(values)
+        captured = []
+        trace.on_event = captured.append
+        descriptor = type("Descriptor", (), {"Id": event_id})()
+        header = type("Header", (), {"EventDescriptor": descriptor, "ProcessId": header_pid})()
+        record = type("Record", (), {"contents": type("Contents", (), {"EventHeader": header})()})()
+        trace._dispatch(record)
+        self.assertEqual(len(captured), 1)
+        return captured[0]
+
+    def test_create_event_uses_payload_owner(self):
+        event = self.dispatch(1000, 4, {"Endpoint": "0x10", "ProcessId": 4242})
+        self.assertEqual(event["data"]["ProcessId"], "4242")
+        self.assertEqual(event["data"]["Endpoint"], "0x10")
+
+    def test_create_event_without_payload_keeps_header_pid(self):
+        event = self.dispatch(1000, 7, {"Endpoint": "0x10"})
+        self.assertEqual(event["data"]["ProcessId"], "7")
+
+    def test_connect_event_keeps_address_and_status(self):
+        event = self.dispatch(
+            1018,
+            4,
+            {"Endpoint": "0x10", "Status": 0xC0000236, "Address": "203.0.113.5", "Port": 443},
+        )
+        self.assertEqual(event["data"]["Address"], "203.0.113.5")
+        self.assertEqual(event["data"]["Port"], "443")
+        self.assertEqual(int(event["data"]["Status"]), 0xC0000236)
+
+    def test_dns_event_uses_header_process(self):
+        event = self.dispatch(3006, 7777, {"QueryName": "example.com", "QueryType": 1})
+        self.assertEqual(event["data"]["ProcessId"], "7777")
+        self.assertEqual(event["data"]["QueryName"], "example.com")
+
+
 if __name__ == "__main__":
     unittest.main()
+
+
+

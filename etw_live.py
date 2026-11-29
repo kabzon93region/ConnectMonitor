@@ -446,6 +446,7 @@ class TdhReader:
 
 
 DNS_EVENT_IDS = (3006, 3008, 3013, 3018, 3020)
+AFD_EVENT_CREATE = 1000
 
 
 class LiveTrace:
@@ -532,6 +533,12 @@ class LiveTrace:
             endpoint = self._reader.pointer_value(record, "Endpoint")
             if endpoint is not None:
                 data["Endpoint"] = endpoint
+            if event_id == AFD_EVENT_CREATE:
+                # The AFD create event names the owning process in its payload; the
+                # record header holds the kernel context, not the caller.
+                owner = self._reader.uint(record, "ProcessId", 4)
+                if owner is not None:
+                    data["ProcessId"] = str(owner)
             status = self._reader.uint(record, "Status", 4)
             if status is not None:
                 data["Status"] = str(ctypes.c_uint32(status).value)
