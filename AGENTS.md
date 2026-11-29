@@ -18,6 +18,7 @@
 | Живая проверка | `python scripts\smoke_check.py python 5` → снимок TCP и цикл сбора, код 0 |
 | Контрольные сценарии | `python scripts\scenario_check.py` → отказ, успешное подключение, отсутствие DNS/UDP-строк, код 0 |
 | Проверка источника ETW | `python scripts\etw_probe.py` (нужны права на трассировку; отказ = код 2) |
+| Разбор трассы | `python scripts\etw_analyze.py <файл.etl или .xml>` → записи подключений и коды |
 | Запуск | `python ConnectMonitor.py` (открывает окно, права администратора расширяют видимость) |
 
 - `pytest` не установлен; тесты на стандартном `unittest`, без новых зависимостей.
@@ -30,7 +31,7 @@
 ConnectMonitor.py   точка входа: окно, снимок TCP, журнал, экспорт
 etw_events.py       разбор событий Winsock-AFD: связка сокет -> процесс, состояние
 tests/              тесты без GUI: разбор вывода, потомки, цикл сбора, события
-scripts/            smoke_check.py, scenario_check.py - проверки; etw_probe.py - источник событий
+scripts/            smoke_check.py, scenario_check.py - проверки; etw_probe.py, etw_analyze.py - трасса
 docs/superpowers/specs/   проект изменений (журнал подтверждённых подключений)
 .dsh/tasks/         история анализа (AUD-001…AUD-008), не удалять
 logs/               логи прогонов при ручном запуске, в Git не попадает
