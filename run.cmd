@@ -1,6 +1,8 @@
 @echo off
-rem ConnectMonitor launcher. Double-click to start, or "run.cmd admin" for UAC.
-rem "run.cmd check" verifies Python and the app file without opening the window.
+rem ConnectMonitor launcher. Double-click: starts with administrator rights (UAC).
+rem Optional switches for advanced use:
+rem   run.cmd limited  - start without administrator rights
+rem   run.cmd check    - check Python and files, do not start the app
 setlocal EnableExtensions EnableDelayedExpansion
 cd /d "%~dp0"
 
@@ -15,6 +17,9 @@ call :log INFO "start: mode=%MODE% cwd=%CD% log=%LOG%"
 
 if not exist "%APP%" (
     call :log ERROR "missing %APP% next to this script"
+    echo.
+    echo File %APP% was not found next to this script.
+    pause
     exit /b 2
 )
 
@@ -28,6 +33,10 @@ if not defined PY call :try py -3
 if not defined PY call :try "C:\Python\Python314\python.exe"
 if not defined PY (
     call :log ERROR "no Python 3.8+ found; install Python or set CONNECTMONITOR_PYTHON"
+    echo.
+    echo Python 3.8 or newer was not found.
+    echo Install Python or set CONNECTMONITOR_PYTHON to python.exe.
+    pause
     exit /b 2
 )
 call :log INFO "python: %PY%"
@@ -42,23 +51,35 @@ if /i "%MODE%"=="check" (
     exit /b 0
 )
 
-if /i "%MODE%"=="admin" (
-    call :log INFO "requesting elevation (UAC prompt)"
-    set "CM_SELF=%~f0"
-    powershell -NoProfile -ExecutionPolicy Bypass -Command "Start-Process -FilePath $env:CM_SELF -Verb RunAs -Wait"
-    set "RC=!ERRORLEVEL!"
-    if "!RC!"=="0" (
-        call :log INFO "elevated run finished"
-    ) else (
-        call :log ERROR "elevated run failed rc=!RC! (UAC cancelled?)"
-    )
-    exit /b !RC!
-)
+if /i "%MODE%"=="limited" goto launch
+if /i "%MODE%"=="run" goto launch
 
+rem No switch: the normal double-click path asks for administrator rights, because
+rem only an elevated process can see and trace connections of other programs.
+call :log INFO "requesting administrator rights (UAC prompt)"
+set "CM_SELF=%~f0"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "Start-Process -FilePath $env:CM_SELF -ArgumentList 'run' -Verb RunAs -Wait"
+set "RC=!ERRORLEVEL!"
+if "!RC!"=="0" (
+    call :log INFO "elevated session finished"
+    exit /b 0
+)
+call :log ERROR "elevated start failed rc=!RC! (UAC cancelled?)"
+echo.
+echo Could not start with administrator rights. Run "run.cmd limited" to start without them.
+pause
+exit /b !RC!
+
+:launch
 call :log INFO "launching %APP%"
 call %PY% "%APP%"
 set "RC=!ERRORLEVEL!"
 call :log INFO "app exited rc=!RC! log=%LOG%"
+if not "!RC!"=="0" (
+    echo.
+    echo The app exited with code !RC!. See the log above.
+    pause
+)
 exit /b !RC!
 
 :try
