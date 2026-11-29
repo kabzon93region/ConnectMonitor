@@ -445,7 +445,7 @@ class TdhReader:
         return ".".join(str(part) for part in raw[:4])
 
 
-DNS_EVENT_IDS = (3006, 3008, 3013, 3018, 3020)
+DNS_EVENT_IDS = (3001, 3006, 3008, 3013, 3018, 3020)
 AFD_EVENT_CREATE = 1000
 
 
