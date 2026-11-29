@@ -1,0 +1,2 @@
+# Keep text files in LF so diffs stay stable across Windows editors.
+* text=auto eol=lf
