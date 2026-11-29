@@ -15,6 +15,7 @@ Honest scope of what this tool can see:
 """
 import ctypes
 import ctypes.wintypes as wintypes
+import ipaddress
 import json
 import math
 import queue
@@ -55,12 +56,23 @@ UDP_TABLE_OWNER_PID = 1
 
 LIMITATIONS = (
     "TCP: IPv4, state ESTABLISHED, snapshots only - shorter connections are missed.",
+    "TCP rows show local socket -> remote peer; a repeated remote peer is a new socket, not a duplicate line.",
     "UDP: local IPv4 endpoints only - remote peer, QUIC/HTTP3 targets and volumes are invisible.",
     "DNS: the system client cache is shared by all programs; it is context, not process attribution.",
     "Names next to addresses are guessed from that cache or a reverse lookup, not the requested host.",
 )
 
 IPV4_RE = re.compile(r"^\d{1,3}(?:\.\d{1,3}){3}$")
+# RFC 2544 benchmarking block: TUN adapters of VPN/proxy clients usually answer from it,
+# so these "remote" addresses are the tunnel, not the real peer.
+TUNNEL_NETWORK = ipaddress.ip_network("198.18.0.0/15")
+
+
+def is_tunnel_address(address):
+    try:
+        return ipaddress.ip_address((address or "").strip()) in TUNNEL_NETWORK
+    except ValueError:
+        return False
 
 
 class CollectorError(RuntimeError):
@@ -510,6 +522,7 @@ class MonitorWorker(threading.Thread):
         self.seen_domains = set()
         self.dns_names = None
         self.observations_truncated = False
+        self.tunnel_noted = False
         self.lookups_left = MAX_LOOKUPS_PER_CYCLE
 
     # messaging -------------------------------------------------------------
@@ -553,6 +566,7 @@ class MonitorWorker(threading.Thread):
         self.seen_domains.clear()
         self.dns_names = None
         self.observations_truncated = False
+        self.tunnel_noted = False
 
     def _handle_commands(self):
         while True:
@@ -622,6 +636,9 @@ class MonitorWorker(threading.Thread):
         cached = self.ip_to_domain.get(address)
         if cached:
             return cached
+        if is_tunnel_address(address):
+            # Synthetic tunnel address: a PTR lookup can only waste time or invent a name.
+            return ""
         if self.lookups_left <= 0:
             return ""
         self.lookups_left -= 1
@@ -670,7 +687,10 @@ class MonitorWorker(threading.Thread):
                 continue
             self.seen_connections.add(key)
 
-            domain = self._name_for_ip(connection.get("remote_ip", ""))
+            remote_ip = connection.get("remote_ip", "")
+            remote_port = connection.get("remote_port", 0)
+            local = connection.get("local", "") or "?"
+            domain = self._name_for_ip(remote_ip)
             is_child = pid not in target
             is_new_name = bool(domain and domain.lower() not in self.seen_domains)
             if domain:
@@ -680,9 +700,15 @@ class MonitorWorker(threading.Thread):
             suffix = ("  ~ %s" % domain) if domain else ""
             self._emit_log(
                 tag,
-                "TCP  %s  %s:%s%s"
-                % (label, connection.get("remote_ip", ""), connection.get("remote_port", 0), suffix),
+                "TCP  %s  %s -> %s:%s%s" % (label, local, remote_ip, remote_port, suffix),
             )
+            if not self.tunnel_noted and is_tunnel_address(remote_ip):
+                self.tunnel_noted = True
+                self._emit_log(
+                    "info",
+                    "Remote addresses in 198.18.0.0/15 belong to a virtual adapter "
+                    "(VPN or proxy). The real peer is hidden; names can only come from the DNS cache.",
+                )
 
     def _collect_udp(self, tracked, target):
         try:

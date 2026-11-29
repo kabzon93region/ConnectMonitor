@@ -99,7 +99,7 @@ class WorkerTests(unittest.TestCase):
         tcp_lines = logs(messages, "TCP")
         self.assertEqual(len(tcp_lines), 1, tcp_lines)
         self.assertIn("PID=100", tcp_lines[0])
-        self.assertIn("203.0.113.5:443", tcp_lines[0])
+        self.assertIn("127.0.0.1:50000 -> 203.0.113.5:443", tcp_lines[0])
         self.assertIn("example.test", tcp_lines[0])
         self.assertFalse(alive)
         self.assertTrue(any(message.get("type") == "stopped" for message in messages))
@@ -209,6 +209,47 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(errors, [])
         self.assertTrue(stats(messages))
         self.assertEqual(stats(messages)[-1]["target"], 1)
+
+    def test_tunnel_range_is_noted_once(self):
+        harness = WorkerHarness(
+            tcp_collector=lambda: [
+                connection(remote="198.18.5.127", port=443, local="127.0.0.1:50001"),
+                connection(remote="198.18.5.128", port=443, local="127.0.0.1:50002"),
+            ]
+        )
+        messages = harness.collect(0.35)
+        harness.finish()
+
+        notes = [text for text in logs(messages) if "198.18.0.0/15" in text]
+        self.assertEqual(len(notes), 1, notes)
+        self.assertIn("virtual adapter", notes[0])
+
+    def test_tunnel_addresses_skip_reverse_lookup(self):
+        calls = []
+
+        def resolver(address):
+            calls.append(address)
+            return None
+
+        harness = WorkerHarness(
+            tcp_collector=lambda: [connection(remote="198.18.5.127", port=443)],
+            resolver=resolver,
+        )
+        harness.collect(0.35)
+        harness.finish()
+
+        self.assertEqual(calls, [], "tunnel addresses must not trigger PTR lookups")
+
+
+class TunnelRangeTests(unittest.TestCase):
+    def test_benchmark_block(self):
+        self.assertTrue(cm.is_tunnel_address("198.18.0.1"))
+        self.assertTrue(cm.is_tunnel_address("198.19.255.255"))
+
+    def test_other_addresses(self):
+        for address in ("8.8.8.8", "198.20.0.1", "192.168.1.1", "", "not-an-ip"):
+            with self.subTest(address=address):
+                self.assertFalse(cm.is_tunnel_address(address))
 
 
 if __name__ == "__main__":
