@@ -426,7 +426,40 @@ class TargetEvidenceTests(unittest.TestCase):
         self.assertIn("api.example.test -> 203.0.113.5:443", tcp_lines[0])
 
 
-class BrokenEventSourceTests(unittest.TestCase):
+class CacheBoundTests(unittest.TestCase):
+    def test_stale_entries_are_dropped(self):
+        store = {"old%d" % index: 0.0 for index in range(10)}
+        with mock.patch.object(cm, "MAX_DEDUPE_KEYS", 3):
+            cm.MonitorWorker._prune_dedupe(store, 5.0)
+        self.assertEqual(store, {})
+
+    def test_fresh_entries_are_trimmed_to_limit(self):
+        now = time.monotonic()
+        store = {"fresh%d" % index: now for index in range(10)}
+        with mock.patch.object(cm, "MAX_DEDUPE_KEYS", 3):
+            cm.MonitorWorker._prune_dedupe(store, 60.0)
+        self.assertLessEqual(len(store), 3)
+
+    def test_event_level_is_informational(self):
+        self.assertEqual(cm.EVENT_LEVEL, 4, "connection events are informational, not verbose")
+
+    def test_failure_cache_stays_bounded(self):
+        source = FakeEventSource()
+        with mock.patch.object(cm, "MAX_DEDUPE_KEYS", 2):
+            harness = WorkerHarness(event_source_factory=lambda: source)
+            harness.collect(0.15)
+            events = [create_event()]
+            for index in range(6):
+                events.append(
+                    connect_event(status="-1073741258", address="203.0.113.%s" % (index + 1))
+                )
+            source.emit(events)
+            harness.collect(0.35)
+            harness.finish()
+        self.assertLessEqual(len(harness.worker.event_seen), 2)
+
+
+
     def test_unavailable_source_is_reported_once(self):
         harness = WorkerHarness(event_source_factory=lambda: BrokenEventSource())
         messages = harness.collect(0.35)

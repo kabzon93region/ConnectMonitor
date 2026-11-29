@@ -45,6 +45,8 @@ MAX_LOG_LINES = 20000
 DRAIN_INTERVAL_MS = 150
 EVENT_DEDUPE_SECONDS = 5.0
 TARGET_DEDUPE_SECONDS = 60.0
+MAX_DEDUPE_KEYS = 4000
+EVENT_LEVEL = 4  # informational: the connection and DNS events we need are level 4
 EVENT_PROVIDER_GUID = "e53c6823-7bb8-44bb-90dc-3f86090d48a6"
 DNS_PROVIDER_GUID = "1c95126e-7eea-49a9-a3fe-a378b03ddb4d"
 EVENT_SESSION_NAME = "ConnectMonitorLive"
@@ -475,6 +477,24 @@ class MonitorWorker(threading.Thread):
             "TARGET  %s  %s  (DNS query made by this process)" % (pid_label, name),
         )
 
+    @staticmethod
+    def _prune_dedupe(store, window):
+        """Keep the dedupe maps bounded on long sessions."""
+        if len(store) < MAX_DEDUPE_KEYS:
+            return
+        now = time.monotonic()
+        stale = [key for key, stamp in store.items() if now - stamp > window]
+        for key in stale:
+            store.pop(key, None)
+        if len(store) >= MAX_DEDUPE_KEYS:
+            ordered = sorted(store.items(), key=lambda item: item[1])
+            for key, _stamp in ordered[: len(store) - MAX_DEDUPE_KEYS + 1]:
+                store.pop(key, None)
+
+    def _prune_caches(self):
+        self._prune_dedupe(self.event_seen, EVENT_DEDUPE_SECONDS * 2)
+        self._prune_dedupe(self.target_seen, TARGET_DEDUPE_SECONDS * 2)
+
     # main loop ------------------------------------------------------------
 
     def run(self):
@@ -497,6 +517,7 @@ class MonitorWorker(threading.Thread):
 
                 self.target_pids = target_pids
                 self.tracked_pids = tracked
+                self._prune_caches()
                 active = self._collect_tcp(tracked, target_pids)
                 self._emit_stats(target_pids, tracked, len(active))
 
@@ -766,7 +787,7 @@ class ProcessNetworkMonitor:
         return etw_live.LiveTrace(
             EVENT_SESSION_NAME,
             [EVENT_PROVIDER_GUID, DNS_PROVIDER_GUID],
-            level=5,
+            level=EVENT_LEVEL,
         )
 
     def stop_monitoring(self):
