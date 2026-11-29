@@ -64,7 +64,15 @@ def main(argv):
     out = queue.Queue()
     commands = queue.Queue()
     stop = threading.Event()
-    worker = cm.MonitorWorker(filter_name, 1.0, True, out, commands, stop)
+
+    def make_event_source():
+        import etw_live
+
+        return etw_live.LiveTrace(cm.EVENT_SESSION_NAME, cm.EVENT_PROVIDER_GUID, level=5)
+
+    worker = cm.MonitorWorker(
+        filter_name, 1.0, True, out, commands, stop, event_source_factory=make_event_source
+    )
     worker.start()
 
     messages = []
@@ -90,6 +98,11 @@ def main(argv):
     errors = [message for message in messages if message.get("type") == "error"]
     stats = [message["data"] for message in messages if message.get("type") == "stats"]
     tcp_lines = [message["text"] for message in logs if message["text"].startswith("TCP")]
+    event_status = [
+        message["text"]
+        for message in logs
+        if "Connection events" in message["text"]
+    ]
 
     for message in logs[:25]:
         LOGGER.info("log %s", message["text"])
@@ -97,6 +110,7 @@ def main(argv):
         LOGGER.error("collector error: %s", message["text"])
 
     LOGGER.info("seen: tcp_lines=%s stats=%s errors=%s", len(tcp_lines), len(stats), len(errors))
+    LOGGER.info("event source: %s", event_status or "no status message")
     LOGGER.info("stop_seconds=%.2f thread_alive=%s", stop_seconds, alive)
     LOGGER.info("last stats: %s", stats[-1] if stats else None)
 

@@ -287,5 +287,95 @@ class WorkerTests(unittest.TestCase):
         self.assertIn("50002", logs(second, "TCP")[0])
 
 
+class FakeEventSource:
+    def __init__(self):
+        self.callback = None
+        self.stopped = False
+
+    def start(self, callback):
+        self.callback = callback
+
+    def emit(self, events):
+        for event in events:
+            self.callback(event)
+
+    def stop(self):
+        self.stopped = True
+
+
+class BrokenEventSource:
+    def start(self, callback):
+        error = RuntimeError("access denied")
+        error.code = 5
+        raise error
+
+    def stop(self):
+        pass
+
+
+def create_event(pid=100, endpoint="0x1"):
+    return {"id": 1000, "data": {"ProcessId": str(pid), "Endpoint": endpoint}}
+
+
+def connect_event(endpoint="0x1", status="0", address="203.0.113.5", port="443"):
+    return {
+        "id": 1018,
+        "data": {"Endpoint": endpoint, "Status": status, "Address": address, "Port": port},
+    }
+
+
+class EventSourceTests(unittest.TestCase):
+    def setUp(self):
+        self.source = FakeEventSource()
+        self.harness = WorkerHarness(event_source_factory=lambda: self.source)
+        self.harness.collect(0.15)
+
+    def tearDown(self):
+        self.harness.finish()
+
+    def test_refused_attempt_is_logged(self):
+        self.source.emit([create_event(), connect_event(status="-1073741258")])
+        messages = self.harness.collect(0.25)
+
+        warn = [message["text"] for message in messages if message.get("kind") == "warn"]
+        self.assertEqual(len(warn), 1, warn)
+        self.assertIn("refused", warn[0])
+        self.assertIn("-> 203.0.113.5:443", warn[0])
+        self.assertIn("PID=100", warn[0])
+
+    def test_connected_event_is_not_duplicated(self):
+        self.source.emit([create_event(), connect_event(status="0")])
+        messages = self.harness.collect(0.25)
+
+        self.assertEqual([m for m in messages if m.get("kind") == "warn"], [])
+
+    def test_event_of_untracked_process_is_ignored(self):
+        self.source.emit([create_event(pid=999), connect_event(status="-1073741258")])
+        messages = self.harness.collect(0.25)
+
+        self.assertEqual([m for m in messages if m.get("kind") == "warn"], [])
+
+    def test_timeout_is_reported(self):
+        self.source.emit([create_event(), connect_event(status="-1073741643")])
+        messages = self.harness.collect(0.25)
+
+        warn = [m["text"] for m in messages if m.get("kind") == "warn"]
+        self.assertEqual(len(warn), 1, warn)
+        self.assertIn("timed out", warn[0])
+
+
+class BrokenEventSourceTests(unittest.TestCase):
+    def test_unavailable_source_is_reported_once(self):
+        harness = WorkerHarness(event_source_factory=lambda: BrokenEventSource())
+        messages = harness.collect(0.35)
+        harness.finish()
+
+        info = [m["text"] for m in messages if m.get("type") == "log"]
+        unavailable = [text for text in info if "Connection events unavailable" in text]
+        self.assertEqual(len(unavailable), 1, info)
+        self.assertIn("code 5", unavailable[0])
+        self.assertTrue(stats(messages), "socket journal keeps working without events")
+
+
 if __name__ == "__main__":
     unittest.main()

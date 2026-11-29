@@ -29,6 +29,8 @@ from tkinter import filedialog, messagebox, scrolledtext, ttk
 
 import psutil
 
+import etw_events
+
 VERSION = "5.0"
 APP_TITLE = "Connection Monitor v" + VERSION
 
@@ -41,6 +43,9 @@ MAX_SOCKETS = 20000
 MAX_EVENTS = 20000
 MAX_LOG_LINES = 20000
 DRAIN_INTERVAL_MS = 150
+EVENT_DEDUPE_SECONDS = 5.0
+EVENT_PROVIDER_GUID = "e53c6823-7bb8-44bb-90dc-3f86090d48a6"
+EVENT_SESSION_NAME = "ConnectMonitorLive"
 
 # Only these states show an outgoing attempt worth reporting.
 STATE_LABELS = {
@@ -256,6 +261,7 @@ class MonitorWorker(threading.Thread):
         stop_event,
         process_snapshot=collect_process_snapshot,
         tcp_collector=get_all_tcp_connections,
+        event_source_factory=None,
     ):
         super().__init__(name="connection-monitor-worker", daemon=True)
         self.process_name = process_name
@@ -266,9 +272,16 @@ class MonitorWorker(threading.Thread):
         self.stop_event = stop_event
         self.process_snapshot = process_snapshot
         self.tcp_collector = tcp_collector
+        self.event_source_factory = event_source_factory
 
         self.sockets = OrderedDict()
         self.truncated = False
+        self.event_source = None
+        self.event_seen = {}
+        self.event_seen_serial = {}
+        self._normalizer = etw_events.ConnectNormalizer()
+        self.target_pids = set()
+        self.tracked_pids = set()
 
     # messaging -------------------------------------------------------------
 
@@ -301,6 +314,7 @@ class MonitorWorker(threading.Thread):
     def reset_session(self):
         self.sockets.clear()
         self.truncated = False
+        self.event_seen.clear()
 
     def _handle_commands(self):
         while True:
@@ -377,10 +391,64 @@ class MonitorWorker(threading.Thread):
             )
         return active
 
+    # event source ---------------------------------------------------------
+
+    def _start_event_source(self):
+        if self.event_source_factory is None or self.event_source is not None:
+            return
+        try:
+            source = self.event_source_factory()
+            source.start(self._on_event)
+            self.event_source = source
+            self._emit_log("info", "Connection events: listening for connect results.")
+        except Exception as exc:  # noqa: BLE001 - the journal keeps working without it
+            code = getattr(exc, "code", None)
+            self.event_source = None
+            suffix = " (code %s)" % code if code is not None else ""
+            self._emit_log(
+                "info",
+                "Connection events unavailable%s: %s. Journal shows sockets only."
+                % (suffix, exc),
+            )
+
+    def _on_event(self, event):
+        """Callback from the trace thread: keep it short and never raise."""
+        try:
+            record = self._normalizer.feed(event)
+        except Exception:  # noqa: BLE001 - a broken event must not stop the trace
+            return
+        if not record:
+            return
+        result = record.get("result")
+        if not result or result == "connected":
+            return  # success is already visible as an established socket
+        pid = record.get("pid")
+        if pid not in self.tracked_pids:
+            return
+        address = record.get("address")
+        port = record.get("port")
+        if not address:
+            return
+        key = (pid, address, port, result)
+        now = time.monotonic()
+        last = self.event_seen.get(key)
+        if last is not None and now - last < EVENT_DEDUPE_SECONDS:
+            return
+        self.event_seen[key] = now
+        is_child = pid not in self.target_pids
+        pid_label = "PID=%s" % pid + (" [child]" if is_child else "")
+        target = "%s:%s" % (address, port if port else "?")
+        self._emit_log(
+            "warn",
+            "TCP  %s  -> %s  %s  (connect event, no local socket seen)"
+            % (pid_label, target, result),
+        )
+
     # main loop ------------------------------------------------------------
 
     def run(self):
         try:
+            self._start_event_source()
             while not self.stop_event.is_set():
                 cycle_start = time.monotonic()
                 self._handle_commands()
@@ -396,6 +464,8 @@ class MonitorWorker(threading.Thread):
                 except Exception as exc:  # noqa: BLE001 - keep the loop alive
                     self._emit_error("process scan", exc)
 
+                self.target_pids = target_pids
+                self.tracked_pids = tracked
                 active = self._collect_tcp(tracked, target_pids)
                 self._emit_stats(target_pids, tracked, len(active))
 
@@ -405,6 +475,12 @@ class MonitorWorker(threading.Thread):
                 if self.stop_event.wait(pause):
                     break
         finally:
+            if self.event_source is not None:
+                try:
+                    self.event_source.stop()
+                except Exception:  # noqa: BLE001 - stop must not mask the real exit
+                    self._emit_log("info", "Connection event source did not stop cleanly.")
+                self.event_source = None
             self._emit({"type": "stopped", "ts": _stamp()})
 
 
@@ -412,7 +488,7 @@ class MonitorWorker(threading.Thread):
 
 
 class ProcessNetworkMonitor:
-    TAGS = ("time", "tcp", "new", "info", "child", "error")
+    TAGS = ("time", "tcp", "new", "info", "child", "warn", "error")
 
     def __init__(self, root):
         self.root = root
@@ -527,6 +603,7 @@ class ProcessNetworkMonitor:
         self.log_text.tag_config("new", foreground="#4ec9b0")
         self.log_text.tag_config("info", foreground="#808080")
         self.log_text.tag_config("child", foreground="#c586c0")
+        self.log_text.tag_config("warn", foreground="#d7ba7d")
         self.log_text.tag_config("error", foreground="#f48771")
 
     # process discovery ----------------------------------------------------
@@ -639,6 +716,7 @@ class ProcessNetworkMonitor:
             out_queue=self.out_queue,
             command_queue=self.command_queue,
             stop_event=self.stop_event,
+            event_source_factory=self._make_event_source,
         )
         self.worker.start()
 
@@ -648,6 +726,12 @@ class ProcessNetworkMonitor:
         self.lbl_stats.config(text="Sockets: 0 | Active now: 0 | PIDs: 0 (target: 0)")
         self._append("info", "Session start: filter=%r, every %gs, child procs=%s" % (name, interval, include_children))
         self._append("info", "Only outgoing TCP sockets of the selected processes are logged; the requested domain is not visible.")
+
+    def _make_event_source(self):
+        """Live trace source; imported here so the window works without it."""
+        import etw_live
+
+        return etw_live.LiveTrace(EVENT_SESSION_NAME, EVENT_PROVIDER_GUID, level=5)
 
     def stop_monitoring(self):
         if self.worker is None or self.stop_event is None:
