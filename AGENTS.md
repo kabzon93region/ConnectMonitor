@@ -14,7 +14,7 @@
 |---|---|
 | Зависимости | `python -m pip install psutil` (уже установлен 7.2.2) |
 | Синтаксис | `python -m py_compile ConnectMonitor.py` → код 0 |
-| Тесты | `python tests\run_tests.py` → 32 теста, код 0; лог в `%TEMP%\connectmonitor-tests\` |
+| Тесты | `python tests\run_tests.py` → 35 тестов, код 0; лог в `%TEMP%\connectmonitor-tests\` |
 | Живая проверка | `python scripts\smoke_check.py python 5` → снимок TCP и цикл сбора, код 0 |
 | Контрольные сценарии | `python scripts\scenario_check.py` → отказ, успешное подключение, отсутствие DNS/UDP-строк, код 0 |
 | Проверка источника ETW | `python scripts\etw_probe.py` (нужны права на трассировку; отказ = код 2) |

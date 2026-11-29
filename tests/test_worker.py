@@ -232,6 +232,60 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(errors, [])
         self.assertEqual(stats(messages)[-1]["target"], 1)
 
+    def test_disappeared_socket_is_not_reported_as_failure(self):
+        state = {"open": True}
+
+        def collector():
+            if not state["open"]:
+                return []
+            return [connection()]
+
+        harness = WorkerHarness(tcp_collector=collector)
+        first = harness.collect(0.2)
+        state["open"] = False
+        second = harness.collect(0.3)
+        harness.finish()
+
+        self.assertEqual(len(logs(first, "TCP")), 1)
+        self.assertEqual(logs(second, "TCP"), [], "closing a socket is not a new fact")
+        self.assertEqual(stats(second)[-1]["active"], 0)
+        self.assertEqual(stats(second)[-1]["sockets"], 1, "the journal keeps what was observed")
+
+    def test_two_processes_to_same_peer_are_distinguished(self):
+        harness = WorkerHarness(
+            process_snapshot=lambda: snapshot(
+                (100, 1, "demo.exe", r"C:\demo.exe"),
+                (101, 1, "demo.exe", r"C:\demo.exe"),
+            ),
+            tcp_collector=lambda: [
+                connection(pid=100, local="127.0.0.1:50001"),
+                connection(pid=101, local="127.0.0.1:50002"),
+            ],
+        )
+        messages = harness.collect(0.3)
+        harness.finish()
+
+        tcp_lines = logs(messages, "TCP")
+        self.assertEqual(len(tcp_lines), 2, tcp_lines)
+        self.assertIn("PID=100", "\n".join(tcp_lines))
+        self.assertIn("PID=101", "\n".join(tcp_lines))
+
+    def test_reconnect_with_new_local_port_is_a_new_line(self):
+        state = {"local": "127.0.0.1:50001"}
+
+        def collector():
+            return [connection(local=state["local"])]
+
+        harness = WorkerHarness(tcp_collector=collector)
+        first = harness.collect(0.2)
+        state["local"] = "127.0.0.1:50002"
+        second = harness.collect(0.3)
+        harness.finish()
+
+        self.assertEqual(len(logs(first, "TCP")), 1)
+        self.assertEqual(len(logs(second, "TCP")), 1, "a new socket is a new observation")
+        self.assertIn("50002", logs(second, "TCP")[0])
+
 
 if __name__ == "__main__":
     unittest.main()
