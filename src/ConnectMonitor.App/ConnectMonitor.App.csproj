@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <RootNamespace>ConnectMonitor.App</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\ConnectMonitor.Core\ConnectMonitor.Core.csproj" />
+    <ProjectReference Include="..\ConnectMonitor.Windows\ConnectMonitor.Windows.csproj" />
+  </ItemGroup>
+
+</Project>

@@ -35,11 +35,14 @@ internal static class EtwCheck
     public static int Run(string[] args)
     {
         using var log = new CheckLog("etw");
+        var token = TokenFacts.Read();
         log.Info(string.Format(
             CultureInfo.InvariantCulture,
-            "start: etw check, pid={0}, admin={1}, os={2}, log={3}",
+            "start: etw check, pid={0}, admin={1}, elevated={2}, integrity={3}, os={4}, log={5}",
             Environment.ProcessId,
             IsAdministrator() ? "yes" : "no",
+            token.Elevated ? "yes" : "no",
+            token.IntegrityLevel,
             Environment.OSVersion.VersionString,
             log.Path));
 
@@ -101,7 +104,14 @@ internal static class EtwCheck
                 exception.Code));
             if (exception.Code == 5)
             {
-                log.Error("this check needs an elevated console: StartTrace was denied");
+                // Group membership is not rights: say what the token really is, so the next
+                // attempt is made in the owner's own administrator console instead of guessing.
+                log.Error(string.Format(
+                    CultureInfo.InvariantCulture,
+                    "StartTrace was denied: this process has elevated={0}, integrity={1}; "
+                        + "run this check from your own administrator console (Start menu -> Terminal (Admin))",
+                    token.Elevated ? "yes" : "no",
+                    token.IntegrityLevel));
             }
 
             log.Finish("FAIL - no trace session");

@@ -138,6 +138,13 @@ public sealed class Journal
     }
 
     /// <summary>
+    /// Raised for every added line, under the journal lock. A subscriber must return quickly
+    /// and must not call back into the journal: the window only enqueues the line for its
+    /// own thread, so the background poll never touches a control.
+    /// </summary>
+    public event Action<JournalEntry>? Appended;
+
+    /// <summary>
     /// A copy of the lines, safe to read while the session writes: the background poll task
     /// appends to the journal, and a copy cannot be changed under a reader.
     /// </summary>
@@ -152,6 +159,23 @@ public sealed class Journal
         }
     }
 
+    /// <summary>
+    /// Runs <paramref name="action"/> under the journal lock with a copy of every line, so
+    /// a caller can copy the lines and forget the queued duplicates atomically: a line added
+    /// meanwhile either is in the copy or arrives after it, never both.
+    /// </summary>
+    public void UseSnapshot(Action<IReadOnlyList<JournalEntry>> action)
+    {
+        if (action == null)
+        {
+            throw new ArgumentNullException(nameof(action));
+        }
+
+        lock (_sync)
+        {
+            action(_entries.ToArray());
+        }
+    }
     /// <summary>Lines added since the last clear, including lines dropped by the entry limit.</summary>
     public long TotalLines
     {
@@ -637,6 +661,7 @@ public sealed class Journal
         }
 
         _entries.Add(entry);
+        Appended?.Invoke(entry);
         return entry;
     }
 }

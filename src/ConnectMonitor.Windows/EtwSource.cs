@@ -237,7 +237,6 @@ public sealed class EtwSession : IDisposable
             }
 
             thread = _traceThread;
-            _traceThread = null;
         }
 
         if (thread != null && thread != Thread.CurrentThread)
@@ -251,10 +250,13 @@ public sealed class EtwSession : IDisposable
             if (!threadStopped)
             {
                 // The consumer still owns the native record buffer: freeing anything here
-                // would hand it to a callback. Report the failed stop and keep the session
-                // marked as running, so nobody starts a second one over it.
+                // would hand it to a callback. The thread reference is kept, the session stays
+                // marked as running, and every later stop keeps reporting the timeout until
+                // the consumer really ends.
                 return stopCode != 0 ? stopCode : ErrorTimeout;
             }
+
+            _traceThread = null;
 
             if (_logfileBuffer != IntPtr.Zero)
             {
@@ -281,7 +283,9 @@ public sealed class EtwSession : IDisposable
 
     public void Dispose()
     {
-        var stopCode = Stop(TimeSpan.FromSeconds(5));
+        // No extra wait here: the caller's stop budget already ran out, or is still running.
+        // A trace thread that is still alive keeps its buffers; the process is going away.
+        var stopCode = Stop(TimeSpan.Zero);
         if (stopCode != ErrorTimeout)
         {
             // A trace thread that did not stop may still read through the property reader.

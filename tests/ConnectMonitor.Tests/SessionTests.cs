@@ -456,6 +456,9 @@ public sealed class SessionTests
 
         TestAssert.AreEqual(0, journal.Entries.Count, "the window is empty after a clear");
         TestAssert.AreEqual(0, session.SeenTargetPids.Count, "the export no longer names a pid of the cleared window");
+        TestAssert.AreEqual(0, session.LastActive, "the active counter is cleared");
+        TestAssert.AreEqual(0, session.TargetPids.Count, "the target set is cleared");
+        TestAssert.AreEqual(0, session.TrackedPids.Count, "the tracked set is cleared");
 
         session.Dispose();
     }

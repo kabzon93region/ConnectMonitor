@@ -59,6 +59,7 @@ public sealed class MonitorSession : IDisposable
     private readonly ISocketSnapshotSource _sockets;
     private readonly Func<DateTimeOffset> _clock;
     private readonly int _queueCapacity;
+    private readonly PollGate _processGate;
     private readonly ConcurrentQueue<EtwObservation> _events = new();
     private readonly object _sync = new();
 
@@ -85,7 +86,8 @@ public sealed class MonitorSession : IDisposable
         IProcessSnapshotSource processes,
         ISocketSnapshotSource sockets,
         Func<DateTimeOffset>? clock = null,
-        int queueCapacity = DefaultQueueCapacity)
+        int queueCapacity = DefaultQueueCapacity,
+        PollGate? processGate = null)
     {
         _journal = journal ?? throw new ArgumentNullException(nameof(journal));
         _diagnostics = diagnostics ?? throw new ArgumentNullException(nameof(diagnostics));
@@ -93,6 +95,7 @@ public sealed class MonitorSession : IDisposable
         _sockets = sockets ?? throw new ArgumentNullException(nameof(sockets));
         _clock = clock ?? (() => DateTimeOffset.UtcNow);
         _queueCapacity = Math.Max(1, queueCapacity);
+        _processGate = processGate ?? new PollGate();
     }
 
     public bool IsRunning
@@ -370,6 +373,21 @@ public sealed class MonitorSession : IDisposable
     {
         lock (_sync)
         {
+            ResetState();
+            _journal.Clear();
+        }
+    }
+
+    /// <summary>
+    /// Everything a clear removes except the journal lines: the queued events, the proven
+    /// names, the seen pids and the counters. The caller clears the journal itself, inside
+    /// the same critical section as its own message queue, so a line cannot survive in one
+    /// place only.
+    /// </summary>
+    public void ResetState()
+    {
+        lock (_sync)
+        {
             while (_events.TryDequeue(out _))
             {
                 // Lines of the cleared window cannot arrive from the queue afterwards.
@@ -377,7 +395,12 @@ public sealed class MonitorSession : IDisposable
 
             _seenTargets.Clear();
             _dns?.Clear();
-            _journal.Clear();
+
+            // The status line starts from zero, like the Python clear; the next scan fills
+            // the counters again from what is really there.
+            Volatile.Write(ref _active, 0);
+            Volatile.Write(ref _targetPids, Array.Empty<int>());
+            Volatile.Write(ref _trackedPids, Array.Empty<int>());
         }
     }
 
@@ -437,6 +460,25 @@ public sealed class MonitorSession : IDisposable
     }
 
     private async Task ScanProcessesAsync(SessionRequest request, CancellationToken token)
+    {
+        if (!_processGate.TryEnter())
+        {
+            // Another scan (the window's Find or List All) is in flight. The previous set
+            // stays valid for this cycle; no second native scan starts behind the first.
+            return;
+        }
+
+        try
+        {
+            await ScanProcessesCoreAsync(request, token).ConfigureAwait(false);
+        }
+        finally
+        {
+            _processGate.Exit();
+        }
+    }
+
+    private async Task ScanProcessesCoreAsync(SessionRequest request, CancellationToken token)
     {
         IReadOnlyList<ProcessRow> rows;
         try

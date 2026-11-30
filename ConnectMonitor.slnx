@@ -2,6 +2,7 @@
   <Folder Name="/src/">
     <Project Path="src/ConnectMonitor.Core/ConnectMonitor.Core.csproj" />
     <Project Path="src/ConnectMonitor.Windows/ConnectMonitor.Windows.csproj" />
+    <Project Path="src/ConnectMonitor.App/ConnectMonitor.App.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/ConnectMonitor.Tests/ConnectMonitor.Tests.csproj" />
