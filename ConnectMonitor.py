@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Connection Monitor v5.1
+Connection Monitor v5.2
 Shows TCP connection attempts and local UDP endpoints of the selected processes.
 
 Requirements: Python 3.8+, psutil (pip install psutil)
@@ -35,7 +35,7 @@ import psutil
 
 import etw_events
 
-VERSION = "5.1"
+VERSION = "5.2"
 APP_TITLE = "Connection Monitor v" + VERSION
 
 # Settings and safety limits.
@@ -498,11 +498,11 @@ class MonitorWorker(threading.Thread):
                 suffix = "  (was %s)" % previous
             tag = "child" if is_child else ("new" if is_new else "info")
             name = self._dns.name_for(pid, remote_ip)
-            prefix = ("%s -> " % name) if name else "-> "
+            name_suffix = " (%s)" % name if name else ""
             self._emit_log(
                 tag,
-                "TCP  %s  %s%s:%s  (local %s)  %s%s"
-                % (pid_label, prefix, remote_ip, remote_port, local, label, suffix),
+                "TCP  %s  -> %s:%s%s  (local %s)  %s%s"
+                % (pid_label, remote_ip, remote_port, name_suffix, local, label, suffix),
             )
         return active
 
@@ -611,7 +611,9 @@ class MonitorWorker(threading.Thread):
         self.event_seen[key] = now
         is_child = pid not in self.target_pids
         pid_label = "PID=%s" % pid + (" [child]" if is_child else "")
-        target = "%s:%s" % (address, port if port else "?")
+        name = self._dns.name_for(pid, address)
+        name_suffix = " (%s)" % name if name else ""
+        target = "%s:%s%s" % (address, port if port else "?", name_suffix)
         self._emit_log(
             "warn",
             "TCP  %s  -> %s  %s  (connect event, no local socket seen)"

@@ -424,7 +424,7 @@ class TargetEvidenceTests(unittest.TestCase):
 
         tcp_lines = logs(messages, "TCP")
         self.assertEqual(len(tcp_lines), 1, tcp_lines)
-        self.assertIn("api.example.test -> 203.0.113.5:443", tcp_lines[0])
+        self.assertIn("203.0.113.5:443 (api.example.test)", tcp_lines[0])
 
 
 def udp_endpoint(pid=100, address="0.0.0.0", port=5353):
