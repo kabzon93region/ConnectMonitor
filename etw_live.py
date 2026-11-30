@@ -10,6 +10,7 @@ sizes reports that instead of running with a mismatched structure.
 
 import ctypes
 import ctypes.wintypes as wintypes
+import threading
 
 EVENT_TRACE_REAL_TIME_MODE = 0x00000100
 EVENT_TRACE_CONTROL_QUERY = 0
@@ -440,6 +441,9 @@ class TdhReader:
 
 DNS_EVENT_IDS = (3001, 3006, 3008, 3013, 3018, 3020)
 AFD_EVENT_CREATE = 1000
+RELEVANT_EVENT_IDS = frozenset(DNS_EVENT_IDS) | frozenset(
+    {AFD_EVENT_CREATE, 1001, 1002, 1017, 1018, 1020, 1021}
+)
 
 
 class LiveTrace:
@@ -458,6 +462,10 @@ class LiveTrace:
         self.trace_handle = INVALID_HANDLE_VALUE
         self._reader = TdhReader()
         self.on_event = None
+        self.on_error = None
+        self.error = None
+        self._thread = None
+        self._stopping = False
 
     def start(self, on_event):
         self.on_event = on_event
@@ -470,16 +478,30 @@ class LiveTrace:
             finally:
                 self.session_handle = 0
             raise
+        self._thread = threading.Thread(target=self._run, name="etw-live", daemon=True)
+        self._thread.start()
         return self
+
+    def _run(self):
+        """ProcessTrace blocks until the session closes; report failures once."""
+        try:
+            self.process()
+        except EtwError as exc:
+            self.error = exc
+            if self.on_error is not None:
+                try:
+                    self.on_error(exc)
+                except Exception:  # noqa: BLE001 - an error callback must not break the trace
+                    pass
 
     def _open(self):
         api = _advapi()
         api.OpenTraceW.argtypes = [ctypes.POINTER(EVENT_TRACE_LOGFILEW)]
         api.OpenTraceW.restype = ctypes.c_ulonglong
         api.ProcessTrace.argtypes = [
-            ctypes.c_ulonglong,
-            ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_ulonglong),
             wintypes.ULONG,
+            ctypes.c_void_p,
             ctypes.c_void_p,
         ]
         api.ProcessTrace.restype = wintypes.ULONG
@@ -508,6 +530,8 @@ class LiveTrace:
     def _dispatch(self, record):
         header = record.contents.EventHeader
         event_id = header.EventDescriptor.Id
+        if event_id not in RELEVANT_EVENT_IDS:
+            return  # data-transfer events dominate the stream and carry nothing we need
         data = {"ProcessId": str(header.ProcessId)}
         if event_id in DNS_EVENT_IDS:
             name = self._reader.text(record, "QueryName")
@@ -545,16 +569,21 @@ class LiveTrace:
 
     def process(self):
         api = _advapi()
-        code = api.ProcessTrace(ctypes.c_ulonglong(self.trace_handle), None, 1, None)
-        if code != ERROR_SUCCESS:
+        handles = (ctypes.c_ulonglong * 1)(self.trace_handle)
+        code = api.ProcessTrace(handles, 1, None, None)
+        if code != ERROR_SUCCESS and not self._stopping:
             raise EtwError("ProcessTrace failed with %s" % code, code)
 
     def stop(self):
+        self._stopping = True
         if self.trace_handle != INVALID_HANDLE_VALUE:
             try:
                 _advapi().CloseTrace(ctypes.c_ulonglong(self.trace_handle))
             finally:
                 self.trace_handle = INVALID_HANDLE_VALUE
+        if self._thread is not None:
+            self._thread.join(timeout=5.0)
+            self._thread = None
         if self.session_handle:
             try:
                 stop_session(self.name, self.session_handle)

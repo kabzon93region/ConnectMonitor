@@ -559,6 +559,8 @@ class MonitorWorker(threading.Thread):
         try:
             source = self.event_source_factory()
             source.start(self._on_event)
+            if hasattr(source, "on_error"):
+                source.on_error = self._event_source_failed
             self.event_source = source
             self._emit_log("info", "Connection events: listening for connect results.")
         except Exception as exc:  # noqa: BLE001 - the journal keeps working without it
@@ -570,6 +572,15 @@ class MonitorWorker(threading.Thread):
                 "Connection events unavailable%s: %s. Journal shows sockets only."
                 % (suffix, exc),
             )
+
+    def _event_source_failed(self, exc):
+        """The trace thread stopped after a successful start; say so once."""
+        code = getattr(exc, "code", None)
+        suffix = " (code %s)" % code if code is not None else ""
+        self._emit_log(
+            "info",
+            "Connection events stopped%s: %s. Journal shows sockets only." % (suffix, exc),
+        )
 
     def _on_event(self, event):
         """Callback from the trace thread: keep it short and never raise."""

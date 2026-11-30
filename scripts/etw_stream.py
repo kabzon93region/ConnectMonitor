@@ -14,7 +14,6 @@ import logging
 import os
 import queue
 import sys
-import threading
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -68,8 +67,7 @@ def main(argv):
         LOGGER.error("result: FAIL - no trace session")
         return 2
 
-    worker = threading.Thread(target=_guarded_process, args=(trace,), daemon=True)
-    worker.start()
+    worker = None
     LOGGER.info("trace started; collecting")
 
     collected = []
@@ -80,7 +78,6 @@ def main(argv):
         except queue.Empty:
             continue
     trace.stop()
-    worker.join(timeout=10)
     while True:
         try:
             collected.append(events.get_nowait())
@@ -110,13 +107,6 @@ def main(argv):
         )
     LOGGER.info("result: %s; log=%s", "OK" if collected else "EMPTY", LOG_PATH)
     return 0
-
-
-def _guarded_process(trace):
-    try:
-        trace.process()
-    except etw_live.EtwError as exc:
-        LOGGER.error("ProcessTrace stopped: %s (code %s)", exc, exc.code)
 
 
 if __name__ == "__main__":

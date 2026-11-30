@@ -65,7 +65,7 @@ class DispatchTests(unittest.TestCase):
         def address(self, record):
             return self.values.get("Address")
 
-    def dispatch(self, event_id, header_pid, values):
+    def dispatch(self, event_id, header_pid, values, expect=1):
         trace = etw_live.LiveTrace("ConnectMonitorTest", ["e53c6823-7bb8-44bb-90dc-3f86090d48a6"])
         trace._reader = self.FakeReader(values)
         captured = []
@@ -74,8 +74,11 @@ class DispatchTests(unittest.TestCase):
         header = type("Header", (), {"EventDescriptor": descriptor, "ProcessId": header_pid})()
         record = type("Record", (), {"contents": type("Contents", (), {"EventHeader": header})()})()
         trace._dispatch(record)
-        self.assertEqual(len(captured), 1)
-        return captured[0]
+        self.assertEqual(len(captured), expect)
+        return captured[0] if captured else None
+
+    def test_data_transfer_event_is_ignored(self):
+        self.assertIsNone(self.dispatch(1003, 4, {"Endpoint": "0x10"}, expect=0))
 
     def test_create_event_uses_payload_owner(self):
         event = self.dispatch(1000, 4, {"Endpoint": "0x10", "ProcessId": "0x1092"})
