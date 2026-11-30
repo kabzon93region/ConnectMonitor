@@ -85,9 +85,6 @@ public static class EtwEventIds
     }
 }
 
-/// <summary>Counters that tell a quiet trace from a trace that lost events.</summary>
-public sealed record EtwLostStatistics(ulong SessionEventsLost, ulong SessionRealTimeBuffersLost, ulong ConsumerEventsLost);
-
 /// <summary>Layouts of the ETW structures for x64, following evntrace.h and evntcons.h.</summary>
 [StructLayout(LayoutKind.Sequential)]
 internal struct WnodeHeader

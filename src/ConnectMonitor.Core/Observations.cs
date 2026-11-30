@@ -71,7 +71,14 @@ public sealed record UdpEndpoint(int Pid, System.Net.IPAddress LocalAddress, int
 public sealed record SocketSnapshot(
     IReadOnlyList<TcpConnection> Tcp,
     IReadOnlyList<UdpEndpoint> Udp,
-    string? Error);
+    string? Error)
+{
+    /// <summary>The TCP table could not be read; the UDP rows, if any, are still usable.</summary>
+    public bool TcpFailed { get; init; }
+
+    /// <summary>The UDP table could not be read; the TCP rows, if any, are still usable.</summary>
+    public bool UdpFailed { get; init; }
+}
 
 /// <summary>A data source failed. An empty successful result and a failure are different states.</summary>
 public sealed class SnapshotSourceException : Exception

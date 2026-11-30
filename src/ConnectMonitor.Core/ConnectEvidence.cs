@@ -106,6 +106,11 @@ public sealed class ConnectEvidence
 
     private readonly Dictionary<ulong, Binding> _bindings = new();
     private readonly DateTimeOffset _sessionStarted;
+    private readonly object _sync = new();
+    private int _unmatchedConnects;
+    private int _unsupportedVersions;
+    private int _staleEvents;
+    private int _droppedBindings;
 
     public ConnectEvidence(DateTimeOffset sessionStarted)
     {
@@ -113,18 +118,63 @@ public sealed class ConnectEvidence
     }
 
     /// <summary>Connect events whose socket creation was not observed in this session.</summary>
-    public int UnmatchedConnects { get; private set; }
+    public int UnmatchedConnects
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _unmatchedConnects;
+            }
+        }
+    }
 
     /// <summary>Events of a version this build does not understand; they are not used.</summary>
-    public int UnsupportedVersions { get; private set; }
+    public int UnsupportedVersions
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _unsupportedVersions;
+            }
+        }
+    }
 
     /// <summary>Events older than the session start; they belong to an earlier run.</summary>
-    public int StaleEvents { get; private set; }
+    public int StaleEvents
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _staleEvents;
+            }
+        }
+    }
 
     /// <summary>Connections dropped from the binding map because it reached its limit.</summary>
-    public int DroppedBindings { get; private set; }
+    public int DroppedBindings
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _droppedBindings;
+            }
+        }
+    }
 
-    public int ActiveBindings => _bindings.Count;
+    public int ActiveBindings
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _bindings.Count;
+            }
+        }
+    }
 
     /// <summary>Feeds one observation; returns a record only for a matched connect attempt.</summary>
     public ConnectRecord? Feed(EtwObservation observation)
@@ -134,55 +184,64 @@ public sealed class ConnectEvidence
             throw new ArgumentNullException(nameof(observation));
         }
 
-        if (observation.Version > MaxSupportedVersion)
+        lock (_sync)
         {
-            UnsupportedVersions++;
-            return null;
-        }
-
-        if (observation.Timestamp < _sessionStarted)
-        {
-            StaleEvents++;
-            return null;
-        }
-
-        switch (observation.Kind)
-        {
-            case EtwObservationKind.SocketCreated:
-                Bind(observation);
+            if (observation.Version > MaxSupportedVersion)
+            {
+                _unsupportedVersions++;
                 return null;
+            }
 
-            case EtwObservationKind.SocketClosed:
-            case EtwObservationKind.SocketCleanup:
-                if (observation.EndpointId.HasValue)
-                {
-                    _bindings.Remove(observation.EndpointId.Value);
-                }
-
+            if (observation.Timestamp < _sessionStarted)
+            {
+                _staleEvents++;
                 return null;
+            }
 
-            case EtwObservationKind.ConnectAttempt:
-                return Match(observation);
+            switch (observation.Kind)
+            {
+                case EtwObservationKind.SocketCreated:
+                    Bind(observation);
+                    return null;
 
-            default:
-                return null;
+                case EtwObservationKind.SocketClosed:
+                case EtwObservationKind.SocketCleanup:
+                    if (observation.EndpointId.HasValue)
+                    {
+                        _bindings.Remove(observation.EndpointId.Value);
+                    }
+
+                    return null;
+
+                case EtwObservationKind.ConnectAttempt:
+                    return Match(observation);
+
+                default:
+                    return null;
+            }
         }
     }
 
     /// <summary>The source lost events: the endpoint owners can no longer be trusted.</summary>
     public void HandleLostEvents()
     {
-        DroppedBindings += _bindings.Count;
-        _bindings.Clear();
+        lock (_sync)
+        {
+            _droppedBindings += _bindings.Count;
+            _bindings.Clear();
+        }
     }
 
     public void Clear()
     {
-        _bindings.Clear();
-        UnmatchedConnects = 0;
-        UnsupportedVersions = 0;
-        StaleEvents = 0;
-        DroppedBindings = 0;
+        lock (_sync)
+        {
+            _bindings.Clear();
+            _unmatchedConnects = 0;
+            _unsupportedVersions = 0;
+            _staleEvents = 0;
+            _droppedBindings = 0;
+        }
     }
 
     private void Bind(EtwObservation observation)
@@ -197,7 +256,7 @@ public sealed class ConnectEvidence
 
         if (_bindings.Count >= MaxBindings)
         {
-            DroppedBindings += _bindings.Count;
+            _droppedBindings += _bindings.Count;
             _bindings.Clear();
         }
 
@@ -209,14 +268,14 @@ public sealed class ConnectEvidence
         var endpoint = observation.EndpointId;
         if (!endpoint.HasValue || !_bindings.TryGetValue(endpoint.Value, out var binding))
         {
-            UnmatchedConnects++;
+            _unmatchedConnects++;
             return null;
         }
 
         if (observation.Timestamp < binding.CreatedAt)
         {
             // An event older than the socket it claims to belong to is out of order.
-            UnmatchedConnects++;
+            _unmatchedConnects++;
             return null;
         }
 

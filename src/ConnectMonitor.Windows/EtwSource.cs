@@ -293,7 +293,7 @@ public sealed class EtwSession : IDisposable
     /// Lost counters: what the session itself dropped and what the consumer dropped.
     /// A counter that cannot be read is reported as unavailable, never as zero.
     /// </summary>
-    public EtwLostStatistics? ReadLostStatistics()
+    public TraceLostCounters? ReadLostStatistics()
     {
         if (string.IsNullOrEmpty(SessionName))
         {
@@ -310,7 +310,7 @@ public sealed class EtwSession : IDisposable
             }
 
             var properties = Marshal.PtrToStructure<EventTraceProperties>(buffer);
-            return new EtwLostStatistics(properties.EventsLost, properties.RealTimeBuffersLost, (ulong)Volatile.Read(ref _consumerEventsLost));
+            return new TraceLostCounters(properties.EventsLost, properties.RealTimeBuffersLost, (ulong)Volatile.Read(ref _consumerEventsLost));
         }
         finally
         {

@@ -18,6 +18,8 @@ internal static class Program
                 return EtwCheck.Run(args);
             case "snapshot":
                 return SnapshotCheck.Run(args);
+            case "journal":
+                return JournalCheck.Run(args);
             case "traffic":
                 return TrafficChild.Run(args);
             case "help":
@@ -37,6 +39,7 @@ internal static class Program
         Console.WriteLine("ConnectMonitor.Checks <command>");
         Console.WriteLine("  etw      live check of Winsock-AFD and DNS-Client events; 0 pass, 1 mismatch, 2 no access or source");
         Console.WriteLine("  snapshot live check of the process and socket tables; 0 pass, 1 mismatch, 2 no source");
+        Console.WriteLine("  journal  live check of journal lines and the export; 0 pass, 1 mismatch, 2 no source");
         Console.WriteLine("  traffic  internal: child process that makes one loopback connection and one DNS query");
         Console.WriteLine("  help     this text");
     }

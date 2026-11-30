@@ -69,7 +69,11 @@ public sealed class SocketSnapshotSource : ISocketSnapshotSource
             throw new SnapshotSourceException(error ?? "socket snapshot failed");
         }
 
-        return new SocketSnapshot(tcp, udp, error);
+        return new SocketSnapshot(tcp, udp, error)
+        {
+            TcpFailed = tcpFailed,
+            UdpFailed = udpFailed,
+        };
     }
 
     private static IReadOnlyList<TcpConnection> ReadTcp()

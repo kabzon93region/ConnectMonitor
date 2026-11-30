@@ -25,6 +25,10 @@ public sealed class DnsEvidence
     private readonly List<Binding> _bindings = new();
     private readonly TimeSpan _defaultValidity;
     private readonly Func<DateTimeOffset> _now;
+    private readonly object _sync = new();
+    private int _acceptedAnswers;
+    private int _rejectedAnswers;
+    private int _unsupportedVersions;
 
     public DnsEvidence(TimeSpan? defaultValidity = null, Func<DateTimeOffset>? now = null)
     {
@@ -33,20 +37,50 @@ public sealed class DnsEvidence
     }
 
     /// <summary>Answers that produced at least one binding.</summary>
-    public int AcceptedAnswers { get; private set; }
+    public int AcceptedAnswers
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _acceptedAnswers;
+            }
+        }
+    }
 
     /// <summary>Answers that were errors, carried no address or carried no usable name.</summary>
-    public int RejectedAnswers { get; private set; }
+    public int RejectedAnswers
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _rejectedAnswers;
+            }
+        }
+    }
 
     /// <summary>Events of a version this build does not understand.</summary>
-    public int UnsupportedVersions { get; private set; }
+    public int UnsupportedVersions
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _unsupportedVersions;
+            }
+        }
+    }
 
     public int ActiveBindings
     {
         get
         {
-            Prune();
-            return _bindings.Count;
+            lock (_sync)
+            {
+                Prune();
+                return _bindings.Count;
+            }
         }
     }
 
@@ -61,9 +95,17 @@ public sealed class DnsEvidence
             throw new ArgumentNullException(nameof(observation));
         }
 
+        lock (_sync)
+        {
+            return FeedCore(observation, processKey, validity);
+        }
+    }
+
+    private DnsQueryRecord? FeedCore(EtwObservation observation, ProcessKey? processKey, TimeSpan? validity)
+    {
         if (observation.Version > MaxSupportedVersion)
         {
-            UnsupportedVersions++;
+            _unsupportedVersions++;
             return null;
         }
 
@@ -84,7 +126,7 @@ public sealed class DnsEvidence
         var addresses = HostNames.ExtractIpv4(observation.QueryResults);
         if (name == null || addresses.Count == 0)
         {
-            RejectedAnswers++;
+            _rejectedAnswers++;
             return null;
         }
 
@@ -92,7 +134,7 @@ public sealed class DnsEvidence
         // not success, and a non-zero status is an error answer.
         if (!observation.Status.HasValue || observation.Status.Value != 0)
         {
-            RejectedAnswers++;
+            _rejectedAnswers++;
             return null;
         }
 
@@ -103,7 +145,7 @@ public sealed class DnsEvidence
             Add(new Binding(observation.HeaderProcessId, processKey, name, address, expiresAt));
         }
 
-        AcceptedAnswers++;
+        _acceptedAnswers++;
         return null;
     }
 
@@ -118,6 +160,14 @@ public sealed class DnsEvidence
             return null;
         }
 
+        lock (_sync)
+        {
+            return NameForCore(pid, address, processKey);
+        }
+    }
+
+    private string? NameForCore(int pid, string? address, ProcessKey? processKey)
+    {
         Prune();
         string? found = null;
         foreach (var binding in _bindings)
@@ -147,15 +197,21 @@ public sealed class DnsEvidence
     /// <summary>The source lost events: the name links can no longer be trusted.</summary>
     public void HandleLostEvents()
     {
-        _bindings.Clear();
+        lock (_sync)
+        {
+            _bindings.Clear();
+        }
     }
 
     public void Clear()
     {
-        _bindings.Clear();
-        AcceptedAnswers = 0;
-        RejectedAnswers = 0;
-        UnsupportedVersions = 0;
+        lock (_sync)
+        {
+            _bindings.Clear();
+            _acceptedAnswers = 0;
+            _rejectedAnswers = 0;
+            _unsupportedVersions = 0;
+        }
     }
 
     private static bool SameIdentity(ProcessKey? left, ProcessKey? right)
