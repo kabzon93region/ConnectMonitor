@@ -22,7 +22,7 @@
 | Живой поток событий | `python scripts\etw_stream.py 10` (нужны права; отказ = код 2) |
 | Живая проверка трассы | `python scripts\live_verify.py` (права администратора; сам делает DNS-запрос и подключение, проверяет поля, код 0 = всё сошлось) |
 | Живой сквозной сценарий | `python scripts\live_scenario.py` (права администратора; копия python под своим именем, DNS-запрос, подключение; проверяет строки TARGET и TCP в журнале, код 0) |
-| Запуск | `run.cmd` двойным кликом: сам поднимает права через UAC и запускает окно; `run.cmd limited` — без прав; `run.cmd check` — проверка без запуска; вручную `python ConnectMonitor.py`. `run-python.cmd` — тот же запуск Python, сохраняется как обратный вариант после переключения на C# |
+| Запуск | `run.cmd` двойным кликом: сам поднимает права через UAC и запускает окно; `run.cmd limited` — без прав; `run.cmd check` — проверка без запуска; вручную `python ConnectMonitor.py`. `run-python.cmd` — тот же запуск Python, сохраняется как обратный вариант после переключения на C#. `run-csharp.cmd` — запуск уже собранного C#-окна без смены штатного запуска: `limited` — без запроса прав, `check` — только проверка наличия |
 | Сборка C# | `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-csharp.ps1` → код 0, 5 проектов; внутри песочницы заменяет `dotnet build` (причина в плане миграции, §5.1) |
 | Тесты C# | `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\test-csharp.ps1` → 117 кейсов, код 0; `-Filter <класс>` — часть кейсов |
 | Проверки C# без окна | `tools\ConnectMonitor.Checks\bin\Release\net10.0-windows\ConnectMonitor.Checks.exe snapshot\|journal\|etw\|parity\|bench` → код 0; `etw` требует прав и своей консоли администратора |
