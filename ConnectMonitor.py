@@ -332,7 +332,7 @@ def build_export_text(process_name, target_pids, started_at, stats, events, vers
     lines = [
         "Connection Monitor v%s - session export" % version,
         "Process filter: %s" % (process_name or "-"),
-        "Target PIDs at export: %s"
+        "Target PIDs seen: %s"
         % (", ".join(str(pid) for pid in sorted(target_pids)) or "-"),
         "Session started: %s" % (started_at or "-"),
         "Exported: %s" % datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
@@ -719,6 +719,7 @@ class ProcessNetworkMonitor:
         self.last_stats = {}
         self.session_started = None
         self.target_pids = set()
+        self.seen_pids = set()
         self.target_name = ""
         self.interval = DEFAULT_INTERVAL
 
@@ -924,6 +925,7 @@ class ProcessNetworkMonitor:
         self.entry_interval.insert(0, "%g" % interval)
         self.target_name = name.lower()
         self.events.clear()
+        self.seen_pids.clear()
         self.last_stats = {}
         self.session_started = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         self._clear_log_widget()
@@ -999,9 +1001,11 @@ class ProcessNetworkMonitor:
         elif kind == "stats":
             self.last_stats = message.get("data", {})
             self.target_pids = set(self.last_stats.get("pids", ()))
+            self.seen_pids |= self.target_pids
             self._update_stats()
         elif kind == "cleared":
             self.events.clear()
+            self.seen_pids.clear()
             self.last_stats = {}
             self._clear_log_widget()
             self.lbl_stats.config(text="Sockets: 0 | UDP: 0 | Active now: 0 | PIDs: 0 (target: 0)")
@@ -1071,7 +1075,7 @@ class ProcessNetworkMonitor:
             return
         text = build_export_text(
             self.target_name,
-            self.target_pids,
+            self.seen_pids or self.target_pids,
             self.session_started or "-",
             self.last_stats,
             list(self.events),

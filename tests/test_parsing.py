@@ -126,7 +126,7 @@ class ExportTests(unittest.TestCase):
             events,
         )
         self.assertIn("Process filter: demo", text)
-        self.assertIn("Target PIDs at export: 42", text)
+        self.assertIn("Target PIDs seen: 42", text)
         self.assertIn("Sockets seen: 1", text)
         self.assertIn("requested target", text.lower())
         self.assertIn("-> 203.0.113.5:443  (local 127.0.0.1:50000)", text)
