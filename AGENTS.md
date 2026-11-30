@@ -22,7 +22,11 @@
 | Живой поток событий | `python scripts\etw_stream.py 10` (нужны права; отказ = код 2) |
 | Живая проверка трассы | `python scripts\live_verify.py` (права администратора; сам делает DNS-запрос и подключение, проверяет поля, код 0 = всё сошлось) |
 | Живой сквозной сценарий | `python scripts\live_scenario.py` (права администратора; копия python под своим именем, DNS-запрос, подключение; проверяет строки TARGET и TCP в журнале, код 0) |
-| Запуск | `run.cmd` двойным кликом: сам поднимает права через UAC и запускает окно; `run.cmd limited` — без прав; `run.cmd check` — проверка без запуска; вручную `python ConnectMonitor.py` |
+| Запуск | `run.cmd` двойным кликом: сам поднимает права через UAC и запускает окно; `run.cmd limited` — без прав; `run.cmd check` — проверка без запуска; вручную `python ConnectMonitor.py`. `run-python.cmd` — тот же запуск Python, сохраняется как обратный вариант после переключения на C# |
+| Сборка C# | `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-csharp.ps1` → код 0, 5 проектов; внутри песочницы заменяет `dotnet build` (причина в плане миграции, §5.1) |
+| Тесты C# | `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\test-csharp.ps1` → 117 кейсов, код 0; `-Filter <класс>` — часть кейсов |
+| Проверки C# без окна | `tools\ConnectMonitor.Checks\bin\Release\net10.0-windows\ConnectMonitor.Checks.exe snapshot\|journal\|etw\|parity\|bench` → код 0; `etw` требует прав и своей консоли администратора |
+| Выпуск C# | `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish-csharp.ps1` (нужен пакет среды `win-x64` и доступ к nuget; без них код 2 с причиной) |
 
 - `pytest` не установлен; тесты на стандартном `unittest`, без новых зависимостей.
 - Запуск окна выполняет владелец: сам агент GUI не открывает, проверяет модули, логику и живой сбор без окна.
@@ -37,6 +41,11 @@ etw_live.py         мост к ETW: сессия, реальный приём �
 tests/              тесты без GUI: разбор вывода, потомки, цикл сбора, события
 scripts/            проверки (smoke, scenario), живая проверка трассы (live_verify) и сквозной сценарий (live_scenario), трасса (etw_probe, etw_analyze, etw_stream)
 docs/superpowers/specs/   проект изменений (журнал подтверждённых подключений)
+src/ConnectMonitor.Core/     C#-ядро без Windows: наблюдения, правила AFD/DNS, журнал, экспорт, снимки-абстракции
+src/ConnectMonitor.Windows/  доступ к Windows: ETW, IP Helper, снимки процессов, сведения о токене
+src/ConnectMonitor.App/      окно WPF без .xaml, собрано в коде
+tools/ConnectMonitor.Checks/ проверки C# без окна: etw, snapshot, journal, parity, bench
+tests/ConnectMonitor.Tests/  тесты C# на своём раннере (xUnit и Test SDK недоступны)
 .dsh/tasks/         история анализа (AUD-001…AUD-008), не удалять
 logs/               логи прогонов при ручном запуске, в Git не попадает
 ```
