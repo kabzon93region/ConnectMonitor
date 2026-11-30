@@ -1,0 +1,515 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.Linq;
+using System.Net;
+using System.Net.Sockets;
+using System.Reflection;
+using System.Security.Principal;
+using System.Threading;
+using ConnectMonitor.Core;
+using ConnectMonitor.Windows;
+
+namespace ConnectMonitor.Checks;
+
+/// <summary>
+/// Headless proof that the live ETW path really reads the fields the monitor needs.
+///
+/// The check starts the same kind of real-time session the window uses, asks a child
+/// process of this executable to open one loopback TCP connection and to resolve one
+/// system DNS name, and then verifies the observations: AFD socket creation names that
+/// child, the connect event carries the loopback address and port with a success status,
+/// the DNS query names the same process and the answer carries an address.
+///
+/// Exit codes: 0 all checks passed, 1 a field did not match, 2 no trace session or rights.
+/// </summary>
+internal static class EtwCheck
+{
+    private const string DnsName = "www.example.com";
+    private const int CollectMilliseconds = 5000;
+    private const int SettleMilliseconds = 1000;
+    private const int AcceptTimeoutMilliseconds = 10000;
+    private const byte InformationalLevel = 4;
+
+    public static int Run(string[] args)
+    {
+        using var log = new CheckLog("etw");
+        log.Info(string.Format(
+            CultureInfo.InvariantCulture,
+            "start: etw check, pid={0}, admin={1}, os={2}, log={3}",
+            Environment.ProcessId,
+            IsAdministrator() ? "yes" : "no",
+            Environment.OSVersion.VersionString,
+            log.Path));
+
+        log.Section("stage 1/6: structure layout");
+        var layoutProblems = EtwSession.CheckLayout();
+        foreach (var problem in layoutProblems)
+        {
+            log.Error("structure layout: " + problem);
+        }
+
+        if (layoutProblems.Length > 0)
+        {
+            log.Finish("FAIL - unsupported structure layout");
+            return 2;
+        }
+
+        log.Info("structure layout matches the x64 headers");
+
+        log.Section("stage 2/6: sessions");
+        var primaryName = EtwSession.CreateUniqueName("ConnectMonitorCheck");
+        var foreignName = EtwSession.CreateUniqueName("ConnectMonitorCheckForeign");
+        var observations = new List<EtwObservation>();
+        var gate = new object();
+        using var session = new EtwSession(primaryName, new[]
+        {
+            EtwProviderSubscription.Create(EtwSession.AfdProviderGuid, InformationalLevel),
+            EtwProviderSubscription.Create(EtwSession.DnsClientProviderGuid, InformationalLevel),
+        });
+        session.Observation += observation =>
+        {
+            lock (gate)
+            {
+                observations.Add(observation);
+            }
+        };
+        session.Faulted += exception => log.Error(string.Format(
+            CultureInfo.InvariantCulture,
+            "trace fault: {0} (code {1})",
+            exception.Message,
+            exception.Code));
+
+        if (EtwSession.SessionExists(primaryName))
+        {
+            log.Error("a session with the generated name already exists: " + primaryName);
+            log.Finish("FAIL - session name collision");
+            return 1;
+        }
+
+        try
+        {
+            session.Start();
+        }
+        catch (EtwSourceException exception)
+        {
+            log.Error(string.Format(
+                CultureInfo.InvariantCulture,
+                "trace unavailable: {0} (code {1})",
+                exception.Message,
+                exception.Code));
+            if (exception.Code == 5)
+            {
+                log.Error("this check needs an elevated console: StartTrace was denied");
+            }
+
+            log.Finish("FAIL - no trace session");
+            return 2;
+        }
+
+        log.Info("session started: " + primaryName);
+
+        using var foreign = new EtwSession(foreignName, new[]
+        {
+            EtwProviderSubscription.Create(EtwSession.AfdProviderGuid, InformationalLevel),
+        });
+        var foreignStarted = false;
+        try
+        {
+            foreign.Start();
+            foreignStarted = true;
+            log.Info("second session started: " + foreignName);
+        }
+        catch (EtwSourceException exception)
+        {
+            log.Warn(string.Format(
+                CultureInfo.InvariantCulture,
+                "second session did not start: {0} (code {1})",
+                exception.Message,
+                exception.Code));
+        }
+
+        Thread.Sleep(SettleMilliseconds);
+
+        log.Section("stage 3/6: traffic");
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var listenerPort = ((IPEndPoint)listener.LocalEndpoint).Port;
+        log.Info("loopback listener: 127.0.0.1:" + listenerPort.ToString(CultureInfo.InvariantCulture));
+
+        Process? child = null;
+        var childDnsAnswers = 0;
+        try
+        {
+            child = StartChild(listenerPort);
+            log.Info(string.Format(
+                CultureInfo.InvariantCulture,
+                "child started: pid={0}, dns name={1}",
+                child.Id,
+                DnsName));
+
+            var accept = listener.AcceptTcpClientAsync();
+            if (!accept.Wait(AcceptTimeoutMilliseconds))
+            {
+                log.Warn("the child connection did not arrive within " + AcceptTimeoutMilliseconds.ToString(CultureInfo.InvariantCulture) + " ms");
+            }
+            else
+            {
+                accept.Result.Dispose();
+                log.Info("loopback connection accepted");
+            }
+
+            log.Section("stage 4/6: collecting events");
+            var deadline = Environment.TickCount64 + CollectMilliseconds;
+            while (Environment.TickCount64 < deadline)
+            {
+                Thread.Sleep(100);
+            }
+
+            childDnsAnswers = WaitForChild(child, log);
+        }
+        finally
+        {
+            listener.Stop();
+        }
+
+        log.Section("stage 5/6: stop");
+        var lostBeforeStop = session.ReadLostStatistics();
+        if (lostBeforeStop == null)
+        {
+            log.Warn("lost counters are not available (not measured, not zero)");
+        }
+        else
+        {
+            log.Info(string.Format(
+                CultureInfo.InvariantCulture,
+                "lost counters: session events lost={0}, real-time buffers lost={1}, consumer events lost={2}",
+                lostBeforeStop.SessionEventsLost,
+                lostBeforeStop.SessionRealTimeBuffersLost,
+                lostBeforeStop.ConsumerEventsLost));
+        }
+
+        var stopwatch = Stopwatch.StartNew();
+        var stopCode = session.Stop(TimeSpan.FromSeconds(5));
+        stopwatch.Stop();
+        log.Info(string.Format(CultureInfo.InvariantCulture, "primary session stopped in {0:0.00} s, code={1}", stopwatch.Elapsed.TotalSeconds, stopCode));
+
+        log.Section("stage 6/6: verdict");
+        EtwObservation[] snapshot;
+        lock (gate)
+        {
+            snapshot = observations.ToArray();
+        }
+
+        LogHistogram(snapshot, log);
+        LogSamples(snapshot, log);
+
+        var childPid = child?.Id ?? -1;
+        var checks = new List<bool>();
+
+        var creates = snapshot
+            .Where(item => item.Kind == EtwObservationKind.SocketCreated && item.OwnerProcessId == childPid)
+            .ToList();
+        checks.Add(creates.Count > 0);
+        log.Check(
+            "AFD socket creation names the test process",
+            creates.Count > 0,
+            string.Format(CultureInfo.InvariantCulture, "pid={0}, events={1}", childPid, creates.Count));
+
+        var connects = snapshot
+            .Where(item => item.Kind == EtwObservationKind.ConnectAttempt && item.HeaderProcessId == childPid)
+            .ToList();
+        var loopback = connects
+            .Where(item => SockaddrParser.TryParse(item.Address, out var endpoint)
+                && endpoint.Port == listenerPort
+                && IPAddress.IsLoopback(endpoint.Address))
+            .ToList();
+        checks.Add(loopback.Count > 0);
+        log.Check(
+            "AFD connect event has loopback address and listener port",
+            loopback.Count > 0,
+            string.Format(
+                CultureInfo.InvariantCulture,
+                "pid={0}, connects={1}, matching={2}, first raw={3}",
+                childPid,
+                connects.Count,
+                loopback.Count,
+                connects.Count == 0 ? "none" : Hex(connects[0].Address)));
+
+        var success = loopback.Where(item => item.Status == 0).ToList();
+        checks.Add(success.Count > 0);
+        log.Check(
+            "AFD connect event carries a success status",
+            success.Count > 0,
+            string.Format(
+                CultureInfo.InvariantCulture,
+                "statuses={0}",
+                loopback.Count == 0 ? "none" : string.Join(",", loopback.Select(item => item.Status?.ToString(CultureInfo.InvariantCulture) ?? "absent"))));
+
+        var queries = snapshot
+            .Where(item => item.Kind == EtwObservationKind.DnsQuery && item.HeaderProcessId == childPid)
+            .ToList();
+        var named = queries.Where(item => NameMatches(item.QueryName, DnsName)).ToList();
+        checks.Add(named.Count > 0);
+        log.Check(
+            "DNS query event names the test process and the name it asked for",
+            named.Count > 0,
+            string.Format(
+                CultureInfo.InvariantCulture,
+                "pid={0}, queries={1}, matching={2}, first name={3}",
+                childPid,
+                queries.Count,
+                named.Count,
+                queries.Count == 0 ? "none" : queries[0].QueryName ?? "absent"));
+
+        var answers = snapshot
+            .Where(item => item.Kind == EtwObservationKind.DnsResponse && item.HeaderProcessId == childPid)
+            .ToList();
+        var withAddress = answers.Where(item => HasIpv4(item.QueryResults)).ToList();
+        if (childDnsAnswers > 0)
+        {
+            checks.Add(withAddress.Count > 0);
+            log.Check(
+                "DNS answer event carries an address",
+                withAddress.Count > 0,
+                string.Format(
+                    CultureInfo.InvariantCulture,
+                    "answers={0}, with address={1}, first={2}",
+                    answers.Count,
+                    withAddress.Count,
+                    answers.Count == 0 ? "none" : Truncate(answers[0].QueryResults)));
+        }
+        else
+        {
+            log.Warn("no successful DNS answer was available in this environment; the answer check is not counted");
+        }
+
+        var stoppedCleanly = !EtwSession.SessionExists(primaryName);
+        checks.Add(stoppedCleanly);
+        log.Check("our session disappears after Stop", stoppedCleanly, primaryName);
+
+        checks.Add(stopCode == 0);
+        log.Check(
+            "Stop reports a clean removal",
+            stopCode == 0,
+            "code=" + stopCode.ToString(CultureInfo.InvariantCulture));
+
+        checks.Add(stopwatch.Elapsed.TotalSeconds <= 5.0);
+        log.Check(
+            "Stop returns within 5 s",
+            stopwatch.Elapsed.TotalSeconds <= 5.0,
+            string.Format(CultureInfo.InvariantCulture, "{0:0.00} s", stopwatch.Elapsed.TotalSeconds));
+
+        if (foreignStarted)
+        {
+            var foreignAlive = EtwSession.SessionExists(foreignName);
+            checks.Add(foreignAlive);
+            log.Check("a foreign session survives our Stop", foreignAlive, foreignName);
+
+            // The second session is cleaned up only after its survival was checked.
+            var foreignStopCode = foreign.Stop(TimeSpan.FromSeconds(5));
+            log.Info(string.Format(CultureInfo.InvariantCulture, "second session stopped, code={0}", foreignStopCode));
+        }
+
+        var passed = checks.All(item => item);
+        log.Info(string.Format(
+            CultureInfo.InvariantCulture,
+            "observations={0}, relevant={1}, checks passed={2}/{3}",
+            session.RecordsSeen,
+            session.RecordsRelevant,
+            checks.Count(item => item),
+            checks.Count));
+        log.Finish(passed ? "OK" : "FAIL");
+        return passed ? 0 : 1;
+    }
+
+    private static Process StartChild(int port)
+    {
+        var (host, prefix) = ResolveHost();
+        var startInfo = new ProcessStartInfo
+        {
+            FileName = host,
+            UseShellExecute = false,
+            WorkingDirectory = AppContext.BaseDirectory,
+        };
+        foreach (var argument in prefix)
+        {
+            startInfo.ArgumentList.Add(argument);
+        }
+
+        startInfo.ArgumentList.Add("traffic");
+        startInfo.ArgumentList.Add(port.ToString(CultureInfo.InvariantCulture));
+        startInfo.ArgumentList.Add(DnsName);
+        var process = Process.Start(startInfo);
+        if (process == null)
+        {
+            throw new InvalidOperationException("the test process did not start");
+        }
+
+        return process;
+    }
+
+    private static (string Host, string[] Prefix) ResolveHost()
+    {
+        var processPath = Environment.ProcessPath;
+        if (string.IsNullOrEmpty(processPath))
+        {
+            throw new InvalidOperationException("the current executable path is unavailable");
+        }
+
+        var name = System.IO.Path.GetFileNameWithoutExtension(processPath);
+        var assembly = Assembly.GetEntryAssembly()?.Location;
+        if (string.Equals(name, "dotnet", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(assembly))
+        {
+            return (processPath, new[] { assembly });
+        }
+
+        return (processPath, Array.Empty<string>());
+    }
+
+    private static int WaitForChild(Process child, CheckLog log)
+    {
+        if (!child.WaitForExit(8000))
+        {
+            log.Warn("the test process did not exit in time; it is stopped here");
+            try
+            {
+                child.Kill();
+            }
+            catch (InvalidOperationException)
+            {
+                // Already gone: nothing to stop.
+            }
+
+            return 0;
+        }
+
+        log.Info(string.Format(CultureInfo.InvariantCulture, "test process exited with code {0}", child.ExitCode));
+        return child.ExitCode == 0 ? 1 : 0;
+    }
+
+    private static void LogHistogram(IReadOnlyCollection<EtwObservation> observations, CheckLog log)
+    {
+        if (observations.Count == 0)
+        {
+            log.Warn("no observations at all: the session started, but nothing arrived");
+            return;
+        }
+
+        var groups = observations
+            .GroupBy(item => new { item.EventId, item.Kind })
+            .OrderByDescending(group => group.Count())
+            .Take(20);
+        foreach (var group in groups)
+        {
+            log.Info(string.Format(
+                CultureInfo.InvariantCulture,
+                "  event id={0} kind={1} count={2}",
+                group.Key.EventId,
+                group.Key.Kind,
+                group.Count()));
+        }
+    }
+
+    private static void LogSamples(IReadOnlyCollection<EtwObservation> observations, CheckLog log)
+    {
+        foreach (var kind in new[]
+        {
+            EtwObservationKind.SocketCreated,
+            EtwObservationKind.ConnectAttempt,
+            EtwObservationKind.DnsQuery,
+            EtwObservationKind.DnsResponse,
+        })
+        {
+            var sample = observations.FirstOrDefault(item => item.Kind == kind);
+            if (sample == null)
+            {
+                log.Info("  sample " + kind + ": none");
+                continue;
+            }
+
+            log.Info(string.Format(
+                CultureInfo.InvariantCulture,
+                "  sample {0}: id={1} v={2} level={3} headerPid={4} owner={5} endpoint={6} status={7} address={8} len={9} name={10} results={11}",
+                kind,
+                sample.EventId,
+                sample.Version,
+                sample.Level,
+                sample.HeaderProcessId,
+                sample.OwnerProcessId?.ToString(CultureInfo.InvariantCulture) ?? "absent",
+                sample.EndpointId?.ToString("X", CultureInfo.InvariantCulture) ?? "absent",
+                sample.Status?.ToString(CultureInfo.InvariantCulture) ?? "absent",
+                Hex(sample.Address),
+                sample.AddressLength?.ToString(CultureInfo.InvariantCulture) ?? "absent",
+                sample.QueryName ?? "absent",
+                Truncate(sample.QueryResults)));
+        }
+    }
+
+    private static bool NameMatches(string? observed, string expected)
+    {
+        if (observed == null)
+        {
+            return false;
+        }
+
+        return string.Equals(observed.TrimEnd('.'), expected, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool HasIpv4(string? text)
+    {
+        if (string.IsNullOrEmpty(text))
+        {
+            return false;
+        }
+
+        foreach (var token in text.Split(new[] { ';', ' ', ',' }, StringSplitOptions.RemoveEmptyEntries))
+        {
+            var parts = token.Split('.');
+            if (parts.Length != 4)
+            {
+                continue;
+            }
+
+            var valid = true;
+            foreach (var part in parts)
+            {
+                if (!byte.TryParse(part, NumberStyles.Integer, CultureInfo.InvariantCulture, out _))
+                {
+                    valid = false;
+                    break;
+                }
+            }
+
+            if (valid)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static string Hex(byte[]? value)
+    {
+        return value == null || value.Length == 0 ? "absent" : Convert.ToHexString(value);
+    }
+
+    private static string Truncate(string? value)
+    {
+        if (string.IsNullOrEmpty(value))
+        {
+            return "absent";
+        }
+
+        return value.Length <= 120 ? value : value.Substring(0, 120) + "...";
+    }
+
+    private static bool IsAdministrator()
+    {
+        using var identity = WindowsIdentity.GetCurrent();
+        var principal = new WindowsPrincipal(identity);
+        return principal.IsInRole(WindowsBuiltInRole.Administrator);
+    }
+}

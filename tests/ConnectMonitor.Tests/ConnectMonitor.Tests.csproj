@@ -1,0 +1,18 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <RootNamespace>ConnectMonitor.Tests</RootNamespace>
+    <AssemblyName>ConnectMonitor.Tests</AssemblyName>
+    <OutputType>Exe</OutputType>
+    <!-- Runner calls instance methods by reflection; inline arrays in tests are clearer than fields. -->
+    <NoWarn>$(NoWarn);CA1822;CA1861</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\ConnectMonitor.Core\ConnectMonitor.Core.csproj" />
+    <ProjectReference Include="..\..\src\ConnectMonitor.Windows\ConnectMonitor.Windows.csproj" />
+  </ItemGroup>
+
+</Project>
+

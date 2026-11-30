@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <RootNamespace>ConnectMonitor.Checks</RootNamespace>
+    <AssemblyName>ConnectMonitor.Checks</AssemblyName>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\ConnectMonitor.Core\ConnectMonitor.Core.csproj" />
+    <ProjectReference Include="..\..\src\ConnectMonitor.Windows\ConnectMonitor.Windows.csproj" />
+  </ItemGroup>
+
+</Project>

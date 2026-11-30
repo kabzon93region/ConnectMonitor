@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <RootNamespace>ConnectMonitor.Windows</RootNamespace>
+    <AssemblyName>ConnectMonitor.Windows</AssemblyName>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\ConnectMonitor.Core\ConnectMonitor.Core.csproj" />
+  </ItemGroup>
+
+</Project>

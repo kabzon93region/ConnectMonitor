@@ -6,6 +6,11 @@ __pycache__/
 logs/
 *.log
 
+# C# build output
+bin/
+obj/
+artifacts/
+
 # DSH service data (regenerated, not project content)
 .dsh/code-map/
 .dsh/chat-stats/
