@@ -17,22 +17,28 @@ internal sealed class CheckLog : IDisposable
     private readonly StreamWriter? _writer;
     private bool _completed;
 
-    public CheckLog(string name)
+    public CheckLog(string name, string? explicitPath = null)
     {
         var directory = CheckPaths.Directory;
-        var path = directory == null
+        var path = explicitPath ?? (directory == null
             ? string.Empty
             : System.IO.Path.Combine(directory, string.Format(
                 CultureInfo.InvariantCulture,
                 "{0}-{1}.log",
                 name,
-                DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture)));
+                DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture))));
         Path = path.Length == 0 ? "console only" : path;
 
         if (path.Length > 0)
         {
             try
             {
+                var parent = System.IO.Path.GetDirectoryName(path);
+                if (!string.IsNullOrEmpty(parent))
+                {
+                    System.IO.Directory.CreateDirectory(parent);
+                }
+
                 _writer = new StreamWriter(path, append: false, new UTF8Encoding(false))
                 {
                     AutoFlush = true,

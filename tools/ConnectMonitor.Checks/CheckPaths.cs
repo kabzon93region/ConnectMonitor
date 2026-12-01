@@ -46,6 +46,12 @@ internal static class CheckPaths
                     candidates.Add(Path.Combine(profile, ".connectmonitor", "logs", Folder));
                 }
 
+                var common = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
+                if (!string.IsNullOrEmpty(common))
+                {
+                    candidates.Add(Path.Combine(common, "ConnectMonitor", "logs", Folder));
+                }
+
                 var reasons = new List<string>();
                 foreach (var candidate in candidates)
                 {

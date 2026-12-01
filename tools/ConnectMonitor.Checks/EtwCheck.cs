@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
+using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Sockets;
@@ -31,10 +32,13 @@ internal static class EtwCheck
     private const int SettleMilliseconds = 1000;
     private const int AcceptTimeoutMilliseconds = 10000;
     private const byte InformationalLevel = 4;
+    private const string ElevatedMarker = "--elevated";
+    private const string LogPathMarker = "--log-path";
+    private static readonly TimeSpan ElevatedRunTimeout = TimeSpan.FromMinutes(5);
 
     public static int Run(string[] args)
     {
-        using var log = new CheckLog("etw");
+        using var log = new CheckLog("etw", ReadOption(args, LogPathMarker));
         var token = TokenFacts.Read();
         log.Info(string.Format(
             CultureInfo.InvariantCulture,
@@ -45,6 +49,23 @@ internal static class EtwCheck
             token.IntegrityLevel,
             Environment.OSVersion.VersionString,
             log.Path));
+
+        // A console can report membership of the Administrators group while the token is
+        // held at a lowered integrity level; the system then refuses a trace session. Asking
+        // Windows for elevation once creates a fresh token, so the check works from any
+        // console instead of demanding one specific window.
+        if (!token.CanCreateTraceSession && !HasMarker(args, ElevatedMarker))
+        {
+            log.Info("this token cannot create a trace session: asking Windows for elevation once");
+            if (TryRelaunchElevated(log, out var childExit))
+            {
+                log.Info("elevated run finished with code " + childExit.ToString(CultureInfo.InvariantCulture));
+                log.Finish(childExit == 0 ? "OK (elevated run)" : "FAIL (elevated run)");
+                return childExit;
+            }
+
+            log.Warn("elevation was not granted; the check continues with the current token");
+        }
 
         log.Section("stage 1/6: structure layout");
         var layoutProblems = EtwSession.CheckLayout();
@@ -514,6 +535,119 @@ internal static class EtwCheck
         }
 
         return value.Length <= 120 ? value : value.Substring(0, 120) + "...";
+    }
+
+    private static string? ReadOption(string[] args, string name)
+    {
+        for (var index = 0; index + 1 < args.Length; index++)
+        {
+            if (string.Equals(args[index], name, StringComparison.OrdinalIgnoreCase))
+            {
+                return args[index + 1];
+            }
+        }
+
+        return null;
+    }
+
+    private static bool HasMarker(string[] args, string marker)
+    {
+        return args.Any(argument => string.Equals(argument, marker, StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>
+    /// Starts this check again through the Windows elevation prompt. The elevated copy writes
+    /// its own log to a path both tokens can reach, and the line-by-line result is echoed here
+    /// so the owner does not have to hunt for a second window.
+    /// </summary>
+    private static bool TryRelaunchElevated(CheckLog log, out int exitCode)
+    {
+        exitCode = 2;
+        var executable = Environment.ProcessPath;
+        if (string.IsNullOrEmpty(executable))
+        {
+            log.Warn("the executable path is unknown; ask for a console with administrator rights yourself");
+            return false;
+        }
+
+        var childLog = ChildLogPath();
+        var start = new ProcessStartInfo(executable)
+        {
+            UseShellExecute = true,
+            Verb = "runas",
+        };
+        start.ArgumentList.Add("etw");
+        start.ArgumentList.Add(ElevatedMarker);
+        if (childLog != null)
+        {
+            start.ArgumentList.Add(LogPathMarker);
+            start.ArgumentList.Add(childLog);
+        }
+
+        Process? child = null;
+        try
+        {
+            child = Process.Start(start);
+            if (child == null)
+            {
+                log.Warn("the elevated process did not start");
+                return false;
+            }
+
+            if (!child.WaitForExit(ElevatedRunTimeout))
+            {
+                log.Warn("the elevated run did not finish within " + ElevatedRunTimeout.TotalMinutes.ToString(CultureInfo.InvariantCulture) + " min");
+                return false;
+            }
+
+            exitCode = child.ExitCode;
+            EchoChildLog(log, childLog);
+            return true;
+        }
+        catch (Exception exception) when (exception is System.ComponentModel.Win32Exception or InvalidOperationException)
+        {
+            log.Warn("the elevation request failed: " + exception.Message);
+            return false;
+        }
+        finally
+        {
+            child?.Dispose();
+        }
+    }
+
+    private static string? ChildLogPath()
+    {
+        // The path is only built here: this token may not be allowed to create the directory,
+        // while the elevated copy can. The parent reads the file after the elevated run.
+        var common = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
+        if (string.IsNullOrEmpty(common))
+        {
+            return null;
+        }
+
+        return Path.Combine(common, "ConnectMonitor", "logs", "etw-" + DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture) + ".log");
+    }
+
+    private static void EchoChildLog(CheckLog log, string? childLog)
+    {
+        if (childLog == null || !File.Exists(childLog))
+        {
+            log.Info("the elevated run kept no log file; its summary was shown in its own window");
+            return;
+        }
+
+        log.Info("elevated run log: " + childLog);
+        try
+        {
+            foreach (var line in File.ReadLines(childLog).TakeLast(40))
+            {
+                log.Info("  | " + line);
+            }
+        }
+        catch (Exception exception) when (exception is UnauthorizedAccessException or IOException)
+        {
+            log.Warn("the elevated log is not readable: " + exception.Message);
+        }
     }
 
     private static bool IsAdministrator()
