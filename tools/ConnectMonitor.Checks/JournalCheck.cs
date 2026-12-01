@@ -142,12 +142,31 @@ internal static class JournalCheck
             statistics);
         var export = journal.BuildExport(exportContext);
 
-        var exportPath = Path.Combine(
-            Path.GetDirectoryName(log.Path) ?? ".",
-            "export-" + DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture) + ".log");
-        JournalExport.Write(journal, exportContext, exportPath);
-        var exportBytes = File.ReadAllBytes(exportPath);
-        log.Info("export written: " + exportPath);
+        // The export goes next to the log only when a writable directory exists: the check must
+        // not fail and must never fall back to the current directory, which may be the repository.
+        var exportDirectory = CheckPaths.Directory;
+        var exportPath = exportDirectory == null
+            ? null
+            : Path.Combine(exportDirectory, "export-" + DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture) + ".log");
+        var exportBytes = Array.Empty<byte>();
+        if (exportPath == null)
+        {
+            log.Warn("no writable directory: the export file is not written, its text is checked in memory");
+        }
+        else
+        {
+            try
+            {
+                JournalExport.Write(journal, exportContext, exportPath);
+                exportBytes = File.ReadAllBytes(exportPath);
+                log.Info("export written: " + exportPath);
+            }
+            catch (Exception exception) when (exception is UnauthorizedAccessException or IOException)
+            {
+                log.Warn("the export file is not written: " + exception.Message);
+                exportPath = null;
+            }
+        }
 
         var diagnosticsLines = session.Diagnostics.ToLines();
         foreach (var line in diagnosticsLines)
@@ -191,14 +210,21 @@ internal static class JournalCheck
         checks.Add(exportRepeatsLines);
         log.Check("every journal line is in the export", exportRepeatsLines, "entries=" + journal.Entries.Count.ToString(CultureInfo.InvariantCulture));
 
-        var exportIsUtf8 = exportBytes.Length >= 3
-            && !(exportBytes[0] == 0xEF && exportBytes[1] == 0xBB && exportBytes[2] == 0xBF)
-            && string.Equals(JournalExport.Utf8.GetString(exportBytes), export, StringComparison.Ordinal);
-        checks.Add(exportIsUtf8);
-        log.Check(
-            "the export file is the same text in UTF-8 without a BOM",
-            exportIsUtf8,
-            exportBytes.Length.ToString(CultureInfo.InvariantCulture) + " bytes");
+        if (exportPath == null)
+        {
+            log.Warn("the UTF-8 check on disk is skipped: there is no export file");
+        }
+        else
+        {
+            var exportIsUtf8 = exportBytes.Length >= 3
+                && !(exportBytes[0] == 0xEF && exportBytes[1] == 0xBB && exportBytes[2] == 0xBF)
+                && string.Equals(JournalExport.Utf8.GetString(exportBytes), export, StringComparison.Ordinal);
+            checks.Add(exportIsUtf8);
+            log.Check(
+                "the export file is the same text in UTF-8 without a BOM",
+                exportIsUtf8,
+                exportBytes.Length.ToString(CultureInfo.InvariantCulture) + " bytes");
+        }
 
         var notMeasured = diagnosticsLines.Any(line => line == "Trace loss: not measured (the event source is not attached)");
         checks.Add(notMeasured);
@@ -215,7 +241,9 @@ internal static class JournalCheck
         udp.Dispose();
 
         var passed = checks.All(item => item);
-        log.Info("export sha256=" + Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(exportPath))));
+        log.Info("export sha256=" + (exportPath == null
+            ? "unavailable (no file)"
+            : Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(exportPath)))));
         log.Finish(passed ? "OK" : "FAIL");
         return passed ? 0 : 1;
     }

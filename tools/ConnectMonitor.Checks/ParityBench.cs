@@ -393,7 +393,14 @@ internal static class ParityBench
             return null;
         }
 
-        var report = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "connectmonitor-checks", "bench-python-" + Guid.NewGuid().ToString("N") + ".json");
+        var directory = CheckPaths.Directory;
+        if (directory == null)
+        {
+            log.Error("no writable directory for the Python report");
+            return null;
+        }
+
+        var report = System.IO.Path.Combine(directory, "bench-python-" + Guid.NewGuid().ToString("N") + ".json");
         var start = new ProcessStartInfo("python")
         {
             UseShellExecute = false,

@@ -8,28 +8,58 @@ namespace ConnectMonitor.Checks;
 
 /// <summary>
 /// Console and file log of a check run: timestamp, level, message in both places.
-/// The file lives under %TEMP% and never inside the repository.
+/// The file lives outside the repository; when no directory accepts a file the check still
+/// runs and reports to the console instead of failing at start.
 /// </summary>
 internal sealed class CheckLog : IDisposable
 {
     private readonly object _sync = new();
-    private readonly StreamWriter _writer;
+    private readonly StreamWriter? _writer;
     private bool _completed;
 
     public CheckLog(string name)
     {
-        var directory = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "connectmonitor-checks");
-        Directory.CreateDirectory(directory);
-        Path = System.IO.Path.Combine(
-            directory,
-            string.Format(CultureInfo.InvariantCulture, "{0}-{1}.log", name, DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture)));
-        _writer = new StreamWriter(Path, append: false, new UTF8Encoding(false))
+        var directory = CheckPaths.Directory;
+        var path = directory == null
+            ? string.Empty
+            : System.IO.Path.Combine(directory, string.Format(
+                CultureInfo.InvariantCulture,
+                "{0}-{1}.log",
+                name,
+                DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture)));
+        Path = path.Length == 0 ? "console only" : path;
+
+        if (path.Length > 0)
         {
-            AutoFlush = true,
-        };
+            try
+            {
+                _writer = new StreamWriter(path, append: false, new UTF8Encoding(false))
+                {
+                    AutoFlush = true,
+                };
+            }
+            catch (Exception exception) when (exception is UnauthorizedAccessException or IOException)
+            {
+                Path = "console only";
+                Note = "the log file is not writable (" + exception.Message + "); the check continues on the console";
+            }
+        }
+
+        if (Note == null && CheckPaths.Note != null)
+        {
+            Note = CheckPaths.Note;
+        }
+
+        if (Note != null)
+        {
+            Write("WARN", Note);
+        }
     }
 
-    public string Path { get; }
+    public string Path { get; private set; }
+
+    /// <summary>Set when the preferred log place had to be replaced; printed once.</summary>
+    public string? Note { get; }
 
     public void Info(string message)
     {
@@ -74,10 +104,10 @@ internal sealed class CheckLog : IDisposable
         Write("INFO", "result: " + result + ", log=" + Path);
         lock (_sync)
         {
-            _writer.Dispose();
+            _writer?.Dispose();
         }
 
-        var hash = ComputeHash(Path);
+        var hash = _writer == null ? "unavailable" : ComputeHash(Path);
         Console.WriteLine("[{0}] INFO  log sha256={1}", DateTime.Now.ToString("HH:mm:ss", CultureInfo.InvariantCulture), hash);
         return hash;
     }
@@ -92,7 +122,7 @@ internal sealed class CheckLog : IDisposable
         _completed = true;
         lock (_sync)
         {
-            _writer.Dispose();
+            _writer?.Dispose();
         }
     }
 
@@ -103,7 +133,7 @@ internal sealed class CheckLog : IDisposable
             using var stream = File.OpenRead(path);
             return Convert.ToHexString(SHA256.HashData(stream));
         }
-        catch (IOException)
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
             return "unavailable";
         }
@@ -120,7 +150,14 @@ internal sealed class CheckLog : IDisposable
         lock (_sync)
         {
             Console.WriteLine(line);
-            _writer.WriteLine(line);
+            try
+            {
+                _writer?.WriteLine(line);
+            }
+            catch (IOException)
+            {
+                // A log that stopped accepting lines must not stop the check itself.
+            }
         }
     }
 }

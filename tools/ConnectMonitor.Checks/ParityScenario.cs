@@ -91,8 +91,15 @@ internal static class ParityScenario
             udpPort));
 
         log.Section("stage 2/7: the child process");
-        var childJson = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "connectmonitor-checks", "parity-child-" + Guid.NewGuid().ToString("N") + ".json");
-        Directory.CreateDirectory(System.IO.Path.GetDirectoryName(childJson)!);
+        var childJson = CheckFile("parity-child-" + Guid.NewGuid().ToString("N") + ".json");
+        if (childJson == null)
+        {
+            log.Error("no writable directory for the child fixture file");
+            listener.Stop();
+            log.Finish("FAIL - no writable directory");
+            return 2;
+        }
+
         var childInfo = new ProcessStartInfo(Environment.ProcessPath ?? throw new InvalidOperationException("no process path"))
         {
             UseShellExecute = false,
@@ -213,7 +220,16 @@ internal static class ParityScenario
         log.Info("C# udp rows: " + (csharpUdp.Count == 0 ? "none" : string.Join(" ; ", csharpUdp)));
 
         log.Section("stage 4/7: the Python report");
-        var pythonReport = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "connectmonitor-checks", "parity-python-" + Guid.NewGuid().ToString("N") + ".json");
+        var pythonReport = CheckFile("parity-python-" + Guid.NewGuid().ToString("N") + ".json");
+        if (pythonReport == null)
+        {
+            log.Error("no writable directory for the Python report");
+            listener.Stop();
+            StopChild(child);
+            log.Finish("FAIL - no writable directory");
+            return 2;
+        }
+
         var pythonExit = RunPython(log, pythonReport, needle, fixturePids);
         if (pythonExit != 0)
         {
@@ -343,6 +359,12 @@ internal static class ParityScenario
             log.Finish(passedAll ? "OK" : "FAIL");
             return passedAll ? 0 : 1;
         }
+    }
+
+    private static string? CheckFile(string name)
+    {
+        var directory = CheckPaths.Directory;
+        return directory == null ? null : System.IO.Path.Combine(directory, name);
     }
 
     private static void StopChild(Process? child)
