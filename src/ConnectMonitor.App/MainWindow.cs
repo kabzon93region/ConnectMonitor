@@ -9,6 +9,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using ConnectMonitor.Core;
 using ConnectMonitor.Windows;
@@ -100,6 +101,7 @@ internal sealed class MainWindow : Window
     {
         _elevated = elevated;
         Title = AppTitle + (elevated ? " [ADMIN]" : " [limited - run as Admin]") + " - build " + BuildStamp();
+        Icon = LoadWindowIcon();
         Width = 1020;
         Height = 720;
         MinWidth = 820;
@@ -602,8 +604,9 @@ internal sealed class MainWindow : Window
             MinHeight = 320,
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
         };
+        dialog.Icon = LoadWindowIcon();
         ApplyTheme(dialog);
-        var (panel, search, list, footer) = CreateProcessDialogContent();
+        var (panel, search, list) = CreateProcessDialogContent();
         dialog.Content = panel;
         void Fill()
         {
@@ -633,15 +636,15 @@ internal sealed class MainWindow : Window
         Fill();
         dialog.ContentRendered += (_, _) =>
         {
-            // Diagnosis must never cost the dialog: whatever happens, the footer says so.
+            // Diagnosis must never cost the dialog: the log is written and its path goes to the
+            // status line, a failure there is reported the same way.
             try
             {
-                var log = ReportListLayout(dialog);
-                footer.Text = SummarizeProcessListLayout(dialog) + Environment.NewLine + "log: " + log;
+                ReportListLayout(dialog);
             }
             catch (Exception exception) when (exception is not OutOfMemoryException)
             {
-                footer.Text = "layout: unavailable: " + exception.Message;
+                SetStatus("List All: layout log unavailable: " + exception.Message);
             }
         };
 
@@ -660,10 +663,10 @@ internal sealed class MainWindow : Window
     }
 
     /// <summary>
-    /// The content of the process dialog: the search box, the list and the layout footer. Built
-    /// in one place so the render check draws exactly what the owner sees.
+    /// The content of the process dialog: the search box and the list. Built in one place so the
+    /// render check draws exactly what the owner sees.
     /// </summary>
-    internal static (DockPanel Panel, TextBox Search, ListBox List, TextBlock Footer) CreateProcessDialogContent()
+    internal static (DockPanel Panel, TextBox Search, ListBox List) CreateProcessDialogContent()
     {
         var panel = new DockPanel { Margin = new Thickness(8) };
         var search = new TextBox { Margin = new Thickness(0, 0, 0, 6) };
@@ -671,20 +674,7 @@ internal sealed class MainWindow : Window
         panel.Children.Add(search);
         var list = CreateProcessList();
         panel.Children.Add(list);
-        // The measured layout stays on screen under the list: a screenshot of the dialog then
-        // says whether the path wraps and where it is cut, without any file to find.
-        var footer = new TextBlock
-        {
-            FontFamily = new FontFamily("Consolas"),
-            FontSize = 11,
-            Foreground = GrayBrush,
-            TextWrapping = TextWrapping.Wrap,
-            Margin = new Thickness(0, 6, 0, 0),
-            Text = "layout: measuring...",
-        };
-        DockPanel.SetDock(footer, Dock.Bottom);
-        panel.Children.Insert(0, footer);
-        return (panel, search, list, footer);
+        return (panel, search, list);
     }
     /// <summary>
     /// Writes the measured layout of the open dialog to a log and returns its path or the reason
@@ -765,6 +755,18 @@ internal sealed class MainWindow : Window
             : File.GetLastWriteTime(location).ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
         return _buildStamp;
     }
+
+    /// <summary>
+    /// The icon drawn by <c>scripts\make-icon.ps1</c> and embedded into the assembly: the window,
+    /// the task bar, the shortcut and the setup all show the same mark.
+    /// </summary>
+    internal static ImageSource LoadWindowIcon()
+    {
+        var icon = new BitmapImage(new Uri("pack://application:,,,/Assets/connectmonitor.ico", UriKind.Absolute));
+        icon.Freeze();
+        return icon;
+    }
+
     /// <summary>
     /// The process list of the dialog. A long path wraps inside the row instead of running
     /// past the window edge or hiding behind a sideways scroll: whatever the window width,
@@ -913,7 +915,7 @@ internal sealed class MainWindow : Window
 
         return string.Join(Environment.NewLine, lines);
     }
-    /// <summary>One line with the facts that decide a cut path, for the footer of the dialog.</summary>
+    /// <summary>One line with the facts that decide a cut path, for the render check of the dialog.</summary>
     internal static string SummarizeProcessListLayout(FrameworkElement host)
     {
         var list = FindFirst<ListBox>(host);

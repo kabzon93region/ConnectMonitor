@@ -120,16 +120,14 @@ internal static class Program
             var application = new Application();
 
             // The shipped composition, laid out at the client size of the 900x560 dialog.
-            var (dialogPanel, _, dialogList, dialogFooter) = MainWindow.CreateProcessDialogContent();
+            var (dialogPanel, _, dialogList) = MainWindow.CreateProcessDialogContent();
             dialogPanel.Resources = MainWindow.ThemeResources();
             MainWindow.FillProcessList(dialogList, rows);
 
             dialogPanel.Measure(new Size(884, 521));
             dialogPanel.Arrange(new Rect(0, 0, 884, 521));
             dialogPanel.UpdateLayout();
-            dialogFooter.Text = MainWindow.SummarizeProcessListLayout(dialogPanel);
-            Console.Error.WriteLine("dialog " + dialogFooter.Text);
-            dialogPanel.UpdateLayout();
+            Console.Error.WriteLine("dialog " + MainWindow.SummarizeProcessListLayout(dialogPanel));
             Save(dialogPanel, 884, 521, Path.Combine(Path.GetDirectoryName(path) ?? ".", "dialog.png"));
             Console.Error.WriteLine("render: " + Path.Combine(Path.GetDirectoryName(path) ?? ".", "dialog.png"));
 

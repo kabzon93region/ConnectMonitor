@@ -5,11 +5,21 @@
     <TargetFramework>net10.0-windows</TargetFramework>
     <UseWPF>true</UseWPF>
     <RootNamespace>ConnectMonitor.App</RootNamespace>
+    <Version>5.2.0</Version>
+    <AssemblyTitle>Connection Monitor</AssemblyTitle>
+    <Product>Connection Monitor</Product>
+    <Description>Shows the TCP connection attempts and the local UDP endpoints of a selected process.</Description>
+    <!-- The icon is drawn by scripts\make-icon.ps1; the same file names the setup and the window. -->
+    <ApplicationIcon>..\..\assets\connectmonitor.ico</ApplicationIcon>
   </PropertyGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\ConnectMonitor.Core\ConnectMonitor.Core.csproj" />
     <ProjectReference Include="..\ConnectMonitor.Windows\ConnectMonitor.Windows.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Resource Include="..\..\assets\connectmonitor.ico" Link="Assets\connectmonitor.ico" />
   </ItemGroup>
 
 </Project>

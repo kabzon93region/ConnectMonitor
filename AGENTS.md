@@ -27,6 +27,8 @@
 | Тесты C# | `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\test-csharp.ps1` → 131 кейс, код 0; `-Filter <класс>` — часть кейсов; из папки `Y:` процесс получает низкий уровень целостности и не пишет в `%TEMP%`, тогда полный прогон делается из копии на `C:` |
 | Проверки C# без окна | `tools\ConnectMonitor.Checks\bin\Release\net10.0-windows\ConnectMonitor.Checks.exe snapshot\|journal\|etw\|parity\|bench\|sessions` → код 0; `etw` требует прав и своей консоли администратора; `sessions` печатает сеансы трассы этого приложения, `sessions --clean` останавливает сеансы копий, чей процесс уже завершился |
 | Выпуск C# | `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish-csharp.ps1` (нужен пакет среды `win-x64` и доступ к nuget; без них код 2 с причиной) |
+| Иконка | `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\make-icon.ps1` → `assets\connectmonitor.ico` (16–256, кадры DIB) и предпросмотр `artifacts\connectmonitor-icon-256.png`; рисуется кодом, внешних картинок нет; тот же файл вшит в exe и в установщик |
+| Установщик | `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-installer.ps1 [-NsisDir <папка NSIS>] [-NoBuild]` → `artifacts\ConnectMonitor-<версия>-setup.exe` и `.sha256`, ставит в `Program Files\ConnectMonitor`, пишет запись удаления, ярлыки меню «Пуск» и рабочего стола (для всех пользователей), затем сам ставит и удаляет копию молча; нужен `makensis.exe` (NSIS 3) — берётся из `-NsisDir`, `tools\nsis` или `%ProgramFiles%\NSIS`; без него код 2 |
 
 - `pytest` не установлен; тесты на стандартном `unittest`, без новых зависимостей.
 - Запуск окна выполняет владелец: сам агент GUI не открывает, проверяет модули, логику и живой сбор без окна.
@@ -45,6 +47,8 @@ src/ConnectMonitor.Core/     C#-ядро без Windows: наблюдения, �
 src/ConnectMonitor.Windows/  доступ к Windows: ETW, IP Helper, снимки процессов, сведения о токене
 src/ConnectMonitor.App/      окно WPF без .xaml, собрано в коде
 tools/ConnectMonitor.Checks/ проверки C# без окна: etw, snapshot, journal, parity, bench, sessions
+assets/connectmonitor.ico     иконка, нарисованная scripts/make-icon.ps1; вшита в окно и в установщик
+installer/ConnectMonitor.nsi  сценарий установщика NSIS: Program Files, запись удаления, ярлыки
 tests/ConnectMonitor.Tests/  тесты C# на своём раннере (xUnit и Test SDK недоступны)
 .dsh/tasks/         история анализа (AUD-001…AUD-008), не удалять
 logs/               логи прогонов при ручном запуске, в Git не попадает
@@ -86,3 +90,4 @@ logs/               логи прогонов при ручном запуске
 - Без прав администратора создание сеанса трассировки отклоняется (`0x80070005`); с правами живая проверка `live_verify.py` проходит (проверено 30.11.2026: события создания сокета, DNS-запроса, DNS-ответа и подключения пришли с верными полями).
 - Сквозной сценарий `live_scenario.py` пройден 30.11.2026: журнал показал `TARGET` с именем, которое запросил процесс, строку `connected` и строку `attempting` для отфильтрованного порта.
 - Снимок видит только существующие сокеты: короткие подключения между снимками, отказы и сетевые таймауты этим способом не видны.
+- Файлы на диске `Y:` получают низкую метку целостности: запущенный оттуда процесс не может повысить права и не пишет в `%TEMP%`. Поэтому собранный установщик получает метку Medium (`icacls /setintegritylevel Medium`), иначе он молча завершается кодом 2 и ничего не ставит.
