@@ -85,6 +85,21 @@ internal static class Program
             };
 
             var application = new Application();
+
+            // The shipped composition, laid out at the client size of the 900x560 dialog.
+            var (dialogPanel, _, dialogList, dialogFooter) = MainWindow.CreateProcessDialogContent();
+            dialogPanel.Resources = MainWindow.ThemeResources();
+            MainWindow.FillProcessList(dialogList, rows);
+
+            dialogPanel.Measure(new Size(884, 521));
+            dialogPanel.Arrange(new Rect(0, 0, 884, 521));
+            dialogPanel.UpdateLayout();
+            dialogFooter.Text = MainWindow.SummarizeProcessListLayout(dialogPanel);
+            Console.Error.WriteLine("dialog " + dialogFooter.Text);
+            dialogPanel.UpdateLayout();
+            Save(dialogPanel, 884, 521, Path.Combine(Path.GetDirectoryName(path) ?? ".", "dialog.png"));
+            Console.Error.WriteLine("render: " + Path.Combine(Path.GetDirectoryName(path) ?? ".", "dialog.png"));
+
             foreach (var width in new[] { 860.0, 460.0 })
             {
                 var host = MainWindow.BuildProcessListHarness(rows, width, Height);
@@ -95,16 +110,8 @@ internal static class Program
                 Console.Error.WriteLine("width=" + width.ToString("0", CultureInfo.InvariantCulture));
                 Console.Error.WriteLine(MainWindow.DescribeProcessListLayout(host));
 
-                var bitmap = new RenderTargetBitmap((int)width, (int)Height, 96, 96, PixelFormats.Pbgra32);
-                bitmap.Render(host);
-                var encoder = new PngBitmapEncoder();
-                encoder.Frames.Add(BitmapFrame.Create(bitmap));
                 var file = width > 800 ? path : Path.Combine(Path.GetDirectoryName(path) ?? ".", "list-narrow.png");
-                using (var stream = File.Create(file))
-                {
-                    encoder.Save(stream);
-                }
-
+                Save(host, (int)width, (int)Height, file);
                 Console.Error.WriteLine("render: " + file);
             }
 
@@ -118,6 +125,18 @@ internal static class Program
         }
     }
 
+    /// <summary>Draws an arranged element into a PNG file.</summary>
+    private static void Save(FrameworkElement host, int width, int height, string file)
+    {
+        var bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
+        bitmap.Render(host);
+        var encoder = new PngBitmapEncoder();
+        encoder.Frames.Add(BitmapFrame.Create(bitmap));
+        using (var stream = File.Create(file))
+        {
+            encoder.Save(stream);
+        }
+    }
     /// <summary>
     /// Builds the window without showing it: brushes, implicit styles and the control templates
     /// are applied here, so their mistakes surface as exit code 1 instead of on the screen. The

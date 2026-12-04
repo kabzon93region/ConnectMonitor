@@ -37,6 +37,7 @@ internal sealed class MainWindow : Window
     private static readonly Brush TextBrush = Solid(0xD6, 0xD6, 0xD6);
     private static readonly Brush GreenBrush = Solid(0x3F, 0xB9, 0x50);
     private static readonly Brush RedBrush = Solid(0xF4, 0x87, 0x71);
+    private static string? _buildStamp;
 
     /// <summary>
     /// One row of the process dialog: the pid in a column of its own, then the name, then the
@@ -98,7 +99,7 @@ internal sealed class MainWindow : Window
     public MainWindow(bool elevated)
     {
         _elevated = elevated;
-        Title = AppTitle + (elevated ? " [ADMIN]" : " [limited - run as Admin]");
+        Title = AppTitle + (elevated ? " [ADMIN]" : " [limited - run as Admin]") + " - build " + BuildStamp();
         Width = 1020;
         Height = 720;
         MinWidth = 820;
@@ -593,7 +594,7 @@ internal sealed class MainWindow : Window
         var rows = scan.Rows;
         var dialog = new Window
         {
-            Title = "All processes",
+            Title = "All processes - build " + BuildStamp(),
             Owner = this,
             Width = 900,
             Height = 560,
@@ -602,14 +603,8 @@ internal sealed class MainWindow : Window
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
         };
         ApplyTheme(dialog);
-        var panel = new DockPanel { Margin = new Thickness(8) };
-        var search = new TextBox { Margin = new Thickness(0, 0, 0, 6) };
-        DockPanel.SetDock(search, Dock.Top);
-        panel.Children.Add(search);
-        var list = CreateProcessList();
-        panel.Children.Add(list);
+        var (panel, search, list, footer) = CreateProcessDialogContent();
         dialog.Content = panel;
-
         void Fill()
         {
             var text = search.Text.Trim();
@@ -636,7 +631,19 @@ internal sealed class MainWindow : Window
             }
         };
         Fill();
-        dialog.ContentRendered += (_, _) => ReportListLayout(dialog);
+        dialog.ContentRendered += (_, _) =>
+        {
+            // Diagnosis must never cost the dialog: whatever happens, the footer says so.
+            try
+            {
+                var log = ReportListLayout(dialog);
+                footer.Text = SummarizeProcessListLayout(dialog) + Environment.NewLine + "log: " + log;
+            }
+            catch (Exception exception) when (exception is not OutOfMemoryException)
+            {
+                footer.Text = "layout: unavailable: " + exception.Message;
+            }
+        };
 
         // The status line must keep the log path while the dialog is open, so the refresh that
         // rewrites it from the controller pauses for the modal window.
@@ -653,39 +660,111 @@ internal sealed class MainWindow : Window
     }
 
     /// <summary>
-    /// Writes the measured layout of the open dialog to a log and names the file in the status
-    /// line. The numbers say which element cut a path, and the assembly times show whether the
-    /// running copy is the one that was just built.
+    /// The content of the process dialog: the search box, the list and the layout footer. Built
+    /// in one place so the render check draws exactly what the owner sees.
     /// </summary>
-    private void ReportListLayout(Window dialog)
+    internal static (DockPanel Panel, TextBox Search, ListBox List, TextBlock Footer) CreateProcessDialogContent()
     {
-        try
+        var panel = new DockPanel { Margin = new Thickness(8) };
+        var search = new TextBox { Margin = new Thickness(0, 0, 0, 6) };
+        DockPanel.SetDock(search, Dock.Top);
+        panel.Children.Add(search);
+        var list = CreateProcessList();
+        panel.Children.Add(list);
+        // The measured layout stays on screen under the list: a screenshot of the dialog then
+        // says whether the path wraps and where it is cut, without any file to find.
+        var footer = new TextBlock
         {
-            var path = Path.Combine(
-                Path.GetTempPath(),
-                "connectmonitor-list-layout-" + DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture) + ".log");
-            var lines = new List<string>
+            FontFamily = new FontFamily("Consolas"),
+            FontSize = 11,
+            Foreground = GrayBrush,
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 6, 0, 0),
+            Text = "layout: measuring...",
+        };
+        DockPanel.SetDock(footer, Dock.Bottom);
+        panel.Children.Insert(0, footer);
+        return (panel, search, list, footer);
+    }
+    /// <summary>
+    /// Writes the measured layout of the open dialog to a log and returns its path or the reason
+    /// it could not be written. The numbers say which element cut a path, and the assembly time
+    /// shows whether the running copy is the one that was just built.
+    /// </summary>
+    private string ReportListLayout(Window dialog)
+    {
+        var text = string.Join(
+            Environment.NewLine,
+            new[]
             {
                 "dialog actual=" + Number(dialog.ActualWidth) + "x" + Number(dialog.ActualHeight)
                     + " device=" + Number(dialog.Width) + "x" + Number(dialog.Height),
-            };
-            var assembly = typeof(MainWindow).Assembly;
-            var location = string.IsNullOrEmpty(assembly.Location) ? "location unavailable" : assembly.Location;
-            var written = string.IsNullOrEmpty(assembly.Location) || !File.Exists(assembly.Location)
-                ? "unknown"
-                : File.GetLastWriteTime(assembly.Location).ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
-            lines.Add("assembly: " + location + " written " + written);
-            lines.Add("process: " + (Environment.ProcessPath ?? "unknown"));
-            lines.Add(DescribeProcessListLayout(dialog));
-            File.WriteAllLines(path, lines, JournalExport.Utf8);
-            SetStatus("List All: layout log " + path);
-        }
-        catch (Exception exception) when (exception is not OutOfMemoryException)
+                "assembly: " + AssemblyLocation() + " written " + BuildStamp(),
+                "process: " + (Environment.ProcessPath ?? "unknown"),
+                DescribeProcessListLayout(dialog),
+            });
+
+        foreach (var directory in LogDirectories())
         {
-            SetStatus("List All: layout log failed: " + exception.Message);
+            try
+            {
+                Directory.CreateDirectory(directory);
+                var path = Path.Combine(
+                    directory,
+                    "connectmonitor-list-layout-" + DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture) + ".log");
+                File.WriteAllText(path, text, JournalExport.Utf8);
+                SetStatus("List All: layout log " + path);
+                return path;
+            }
+            catch (Exception exception) when (exception is UnauthorizedAccessException or IOException)
+            {
+                // The next candidate gets a turn; the reason is shown if every one fails.
+                if (directory == LogDirectories().Last())
+                {
+                    SetStatus("List All: layout log failed: " + exception.Message);
+                    return "unavailable: " + exception.Message;
+                }
+            }
         }
+
+        SetStatus("List All: layout log failed: no writable directory");
+        return "unavailable: no writable directory";
     }
 
+    /// <summary>Where the layout log may live, the same order the checks use.</summary>
+    private static IEnumerable<string> LogDirectories()
+    {
+        yield return Path.Combine(Path.GetTempPath(), "connectmonitor-layout-logs");
+        yield return Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "ConnectMonitor",
+            "logs");
+        yield return Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+            "ConnectMonitor",
+            "logs");
+    }
+
+    private static string AssemblyLocation()
+    {
+        var assembly = typeof(MainWindow).Assembly;
+        return string.IsNullOrEmpty(assembly.Location) ? "location unavailable" : assembly.Location;
+    }
+
+    /// <summary>Write time of the running assembly: what a screenshot shows to spot a stale copy.</summary>
+    private static string BuildStamp()
+    {
+        if (_buildStamp != null)
+        {
+            return _buildStamp;
+        }
+
+        var location = typeof(MainWindow).Assembly.Location;
+        _buildStamp = string.IsNullOrEmpty(location) || !File.Exists(location)
+            ? "unknown"
+            : File.GetLastWriteTime(location).ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
+        return _buildStamp;
+    }
     /// <summary>
     /// The process list of the dialog. A long path wraps inside the row instead of running
     /// past the window edge or hiding behind a sideways scroll: whatever the window width,
@@ -777,6 +856,14 @@ internal sealed class MainWindow : Window
         };
     }
 
+    /// <summary>Puts the rows into a process list; shared by the dialog and the render check.</summary>
+    internal static void FillProcessList(ListBox list, IReadOnlyList<ProcessRow> rows)
+    {
+        foreach (var row in rows)
+        {
+            list.Items.Add(new ProcessItem(row));
+        }
+    }
     /// <summary>
     /// Everything that decides whether a row shows its whole path: the sizes of the list, the
     /// row and every text block, the wrapping mode and the clipping that actually happened.
@@ -825,6 +912,28 @@ internal sealed class MainWindow : Window
         }
 
         return string.Join(Environment.NewLine, lines);
+    }
+    /// <summary>One line with the facts that decide a cut path, for the footer of the dialog.</summary>
+    internal static string SummarizeProcessListLayout(FrameworkElement host)
+    {
+        var list = FindFirst<ListBox>(host);
+        if (list == null)
+        {
+            return "layout: the list was not built";
+        }
+
+        var dpi = VisualTreeHelper.GetDpi(list);
+        var viewer = FindFirst<ScrollViewer>(list);
+        var item = FindFirst<ListBoxItem>(list);
+        var block = item == null ? null : FindPathText(item);
+        return "layout: dpi=" + Number(dpi.DpiScaleX)
+            + " panel=" + RealizedPanelName(list)
+            + " list=" + Number(list.ActualWidth)
+            + " row=" + (item == null ? "none" : Number(item.ActualWidth) + "x" + Number(item.ActualHeight))
+            + " path=" + (block == null ? "none" : Number(block.ActualWidth) + "x" + Number(block.ActualHeight))
+            + " wrap=" + (block?.TextWrapping.ToString() ?? "none")
+            + " clipped=" + (block != null && block.ActualWidth + 0.5 < block.DesiredSize.Width)
+            + " items=" + list.Items.Count.ToString(CultureInfo.InvariantCulture);
     }
     private static string Number(double value)
     {
