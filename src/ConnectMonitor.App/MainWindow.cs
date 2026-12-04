@@ -38,6 +38,26 @@ internal sealed class MainWindow : Window
     private static readonly Brush GreenBrush = Solid(0x3F, 0xB9, 0x50);
     private static readonly Brush RedBrush = Solid(0xF4, 0x87, 0x71);
 
+    /// <summary>
+    /// One row of the process dialog: the pid in a column of its own, then the name, then the
+    /// whole executable path. The row keeps the full text and the list scrolls sideways, so a
+    /// long path is readable instead of being cut at the window edge.
+    /// </summary>
+    private static readonly DataTemplate ProcessRowTemplate = (DataTemplate)System.Windows.Markup.XamlReader.Parse(@"
+<DataTemplate xmlns=""http://schemas.microsoft.com/winfx/2006/xaml/presentation""
+              xmlns:x=""http://schemas.microsoft.com/winfx/2006/xaml"">
+  <Grid>
+    <Grid.ColumnDefinitions>
+      <ColumnDefinition Width=""Auto"" />
+      <ColumnDefinition Width=""Auto"" />
+      <ColumnDefinition Width=""Auto"" />
+    </Grid.ColumnDefinitions>
+    <TextBlock Grid.Column=""0"" Text=""{Binding Pid}"" Width=""64"" TextAlignment=""Right"" Margin=""0,0,12,0"" />
+    <TextBlock Grid.Column=""1"" Text=""{Binding Name}"" MinWidth=""200"" Margin=""0,0,12,0"" />
+    <TextBlock Grid.Column=""2"" Text=""{Binding Path}"" ToolTip=""{Binding Path}"" />
+  </Grid>
+</DataTemplate>");
+
     private readonly bool _elevated;
     private readonly MonitorController _controller;
     private readonly DispatcherTimer _timer;
@@ -576,8 +596,10 @@ internal sealed class MainWindow : Window
         {
             Title = "All processes",
             Owner = this,
-            Width = 640,
-            Height = 480,
+            Width = 780,
+            Height = 520,
+            MinWidth = 480,
+            MinHeight = 320,
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
         };
         ApplyTheme(dialog);
@@ -585,7 +607,15 @@ internal sealed class MainWindow : Window
         var search = new TextBox { Margin = new Thickness(0, 0, 0, 6) };
         DockPanel.SetDock(search, Dock.Top);
         panel.Children.Add(search);
-        var list = new ListBox { FontFamily = new FontFamily("Consolas") };
+        var list = new ListBox
+        {
+            FontFamily = new FontFamily("Consolas"),
+            // The path of a long executable must stay readable: the row keeps the full text
+            // and the list scrolls sideways instead of cutting it at the edge.
+            HorizontalContentAlignment = HorizontalAlignment.Left,
+            ItemTemplate = ProcessRowTemplate,
+        };
+        ScrollViewer.SetHorizontalScrollBarVisibility(list, ScrollBarVisibility.Auto);
         panel.Children.Add(list);
         dialog.Content = panel;
 
@@ -721,24 +751,29 @@ internal sealed class MainWindow : Window
                 : GrayBrush;
     }
 
-    /// <summary>One line of the "List All" dialog.</summary>
+    /// <summary>One row of the "List All" dialog, bound by <see cref="ProcessRowTemplate"/>.</summary>
     private sealed class ProcessItem
     {
         public ProcessItem(ProcessRow row)
         {
             Row = row;
+            Pid = row.Pid.ToString(CultureInfo.InvariantCulture);
+            Name = row.Name;
+            Path = row.ExecutablePath ?? "(path not readable)";
         }
 
         public ProcessRow Row { get; }
 
+        public string Pid { get; }
+
+        public string Name { get; }
+
+        /// <summary>The whole executable path: the row has room for it and a tooltip repeats it.</summary>
+        public string Path { get; }
+
         public override string ToString()
         {
-            return string.Format(
-                CultureInfo.InvariantCulture,
-                "{0,7}  {1}  {2}",
-                Row.Pid,
-                Row.Name,
-                Row.ExecutablePath ?? "(path not readable)");
+            return string.Format(CultureInfo.InvariantCulture, "{0,7}  {1}  {2}", Pid, Name, Path);
         }
     }
 }
