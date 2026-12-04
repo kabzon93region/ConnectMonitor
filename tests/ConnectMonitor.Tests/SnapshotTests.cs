@@ -95,6 +95,26 @@ public sealed class SnapshotTests
     }
 
     [Fact]
+    public void NameMapNamesOnlyTheTrackedPids()
+    {
+        var rows = new List<ProcessRow>
+        {
+            Process(400, 1, "launcher.exe"),
+            Process(401, 400, "child.exe"),
+            Process(403, 1, "unrelated.exe"),
+            new ProcessRow(404, 1, string.Empty, null, null),
+        };
+        var tracked = new HashSet<int> { 400, 401, 404 };
+
+        var names = ProcessFilter.NameMap(rows, tracked);
+
+        TestAssert.AreEqual("launcher.exe", names[400], "the target keeps its name");
+        TestAssert.AreEqual("child.exe", names[401], "the child keeps its name");
+        TestAssert.IsFalse(names.ContainsKey(403), "a process outside the tracked set is left out");
+        TestAssert.IsFalse(names.ContainsKey(404), "a row without a name adds nothing");
+    }
+
+    [Fact]
     public void TcpRowKeepsAddressPortStateAndOwner()
     {
         var table = TcpTable(TcpRow(5, Loopback, 50374, RemoteAddress, 443, 42));

@@ -7,6 +7,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Media;
 using System.Windows.Threading;
 using ConnectMonitor.Core;
@@ -24,10 +25,18 @@ internal sealed class MainWindow : Window
 {
     private const string AppTitle = "Connection Monitor 5.2";
     private const int MaxJournalCharacters = 400_000;
+    private const int MaxShownPids = 5;
 
-    private static readonly Brush GrayBrush = new SolidColorBrush(Color.FromRgb(0x66, 0x66, 0x66));
-    private static readonly Brush GreenBrush = new SolidColorBrush(Color.FromRgb(0x1B, 0x7F, 0x37));
-    private static readonly Brush RedBrush = new SolidColorBrush(Color.FromRgb(0xB3, 0x26, 0x1E));
+    private static readonly Brush WindowBrush = Solid(0x1E, 0x1E, 0x1E);
+    private static readonly Brush SurfaceBrush = Solid(0x25, 0x25, 0x26);
+    private static readonly Brush FieldBrush = Solid(0x2A, 0x2A, 0x2B);
+    private static readonly Brush HoverBrush = Solid(0x33, 0x33, 0x35);
+    private static readonly Brush SelectionBrush = Solid(0x0B, 0x4A, 0x7A);
+    private static readonly Brush EdgeBrush = Solid(0x3F, 0x3F, 0x46);
+    private static readonly Brush GrayBrush = Solid(0x9C, 0x9C, 0x9C);
+    private static readonly Brush TextBrush = Solid(0xD6, 0xD6, 0xD6);
+    private static readonly Brush GreenBrush = Solid(0x3F, 0xB9, 0x50);
+    private static readonly Brush RedBrush = Solid(0xF4, 0x87, 0x71);
 
     private readonly bool _elevated;
     private readonly MonitorController _controller;
@@ -56,6 +65,9 @@ internal sealed class MainWindow : Window
         FontFamily = new FontFamily("Consolas"),
         TextWrapping = TextWrapping.NoWrap,
         MinHeight = 240,
+        Background = SurfaceBrush,
+        Foreground = TextBrush,
+        BorderBrush = EdgeBrush,
     };
 
     private Button _startButton = null!;
@@ -72,6 +84,7 @@ internal sealed class MainWindow : Window
         Height = 720;
         MinWidth = 820;
         MinHeight = 520;
+        ApplyTheme(this);
         Content = BuildUi();
 
         _controller = new MonitorController(
@@ -101,7 +114,7 @@ internal sealed class MainWindow : Window
         grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
-        var selection = new GroupBox { Header = "Process Selection", Padding = new Thickness(8) };
+        var selection = new GroupBox { Header = HeaderText("Process Selection"), Padding = new Thickness(8) };
         var selectionStack = new StackPanel();
         var row1 = new StackPanel { Orientation = Orientation.Horizontal };
         row1.Children.Add(new Label { Content = "Name:", VerticalAlignment = VerticalAlignment.Center });
@@ -142,7 +155,7 @@ internal sealed class MainWindow : Window
         Grid.SetRow(stats, 2);
         grid.Children.Add(stats);
 
-        var journalFrame = new GroupBox { Header = "Journal", Padding = new Thickness(4) };
+        var journalFrame = new GroupBox { Header = HeaderText("Journal"), Padding = new Thickness(4) };
         journalFrame.Content = _journal;
         Grid.SetRow(journalFrame, 3);
         grid.Children.Add(journalFrame);
@@ -169,6 +182,242 @@ internal sealed class MainWindow : Window
         };
         button.Click += handler;
         return button;
+    }
+
+    private static TextBlock HeaderText(string text)
+    {
+        // The stock header renders with the system colour, which is dark on the dark theme.
+        return new TextBlock { Text = text, Foreground = TextBrush, FontWeight = FontWeights.SemiBold };
+    }
+
+    private static SolidColorBrush Solid(byte red, byte green, byte blue)
+    {
+        var brush = new SolidColorBrush(Color.FromRgb(red, green, blue));
+        brush.Freeze();
+        return brush;
+    }
+
+    /// <summary>
+    /// The dark theme: window, text fields, lists and buttons of this window and of the
+    /// process dialog. Buttons get a flat template, because the stock one paints a light
+    /// face over any background it is given.
+    /// </summary>
+    private static void ApplyTheme(Window window)
+    {
+        window.Background = WindowBrush;
+        window.Foreground = TextBrush;
+        window.Resources = CreateThemeResources();
+    }
+
+    private static ResourceDictionary CreateThemeResources()
+    {
+        var resources = new ResourceDictionary();
+
+        var label = new Style(typeof(Label));
+        label.Setters.Add(new Setter(ForegroundProperty, TextBrush));
+        resources.Add(typeof(Label), label);
+
+        // No implicit TextBlock style: a style setter beats inheritance, so it would paint
+        // over the green and red text that the window sets on purpose. Plain text blocks
+        // inherit the window foreground instead.
+
+        var textBox = new Style(typeof(TextBox));
+        textBox.Setters.Add(new Setter(BackgroundProperty, FieldBrush));
+        textBox.Setters.Add(new Setter(ForegroundProperty, TextBrush));
+        textBox.Setters.Add(new Setter(BorderBrushProperty, EdgeBrush));
+        textBox.Setters.Add(new Setter(TextBoxBase.CaretBrushProperty, TextBrush));
+        resources.Add(typeof(TextBox), textBox);
+
+        var checkBox = new Style(typeof(CheckBox));
+        checkBox.Setters.Add(new Setter(ForegroundProperty, TextBrush));
+        checkBox.Setters.Add(new Setter(TemplateProperty, CheckBoxTemplate()));
+        resources.Add(typeof(CheckBox), checkBox);
+
+        var scrollBar = new Style(typeof(ScrollBar));
+        scrollBar.Setters.Add(new Setter(BackgroundProperty, SurfaceBrush));
+        scrollBar.Setters.Add(new Setter(BorderBrushProperty, EdgeBrush));
+        scrollBar.Setters.Add(new Setter(TemplateProperty, ScrollBarTemplate()));
+        resources.Add(typeof(ScrollBar), scrollBar);
+
+        var button = new Style(typeof(Button));
+        button.Setters.Add(new Setter(BackgroundProperty, FieldBrush));
+        button.Setters.Add(new Setter(ForegroundProperty, TextBrush));
+        button.Setters.Add(new Setter(BorderBrushProperty, EdgeBrush));
+        button.Setters.Add(new Setter(BorderThicknessProperty, new Thickness(1)));
+        button.Setters.Add(new Setter(TemplateProperty, FlatButtonTemplate()));
+        var buttonHover = new Trigger { Property = IsMouseOverProperty, Value = true };
+        buttonHover.Setters.Add(new Setter(BackgroundProperty, HoverBrush));
+        button.Triggers.Add(buttonHover);
+        var buttonPressed = new Trigger { Property = ButtonBase.IsPressedProperty, Value = true };
+        buttonPressed.Setters.Add(new Setter(BackgroundProperty, SelectionBrush));
+        button.Triggers.Add(buttonPressed);
+        var buttonDisabled = new Trigger { Property = IsEnabledProperty, Value = false };
+        buttonDisabled.Setters.Add(new Setter(ForegroundProperty, GrayBrush));
+        button.Triggers.Add(buttonDisabled);
+        resources.Add(typeof(Button), button);
+
+        var groupBox = new Style(typeof(GroupBox));
+        groupBox.Setters.Add(new Setter(ForegroundProperty, TextBrush));
+        groupBox.Setters.Add(new Setter(BorderBrushProperty, EdgeBrush));
+        resources.Add(typeof(GroupBox), groupBox);
+
+        var listBox = new Style(typeof(ListBox));
+        listBox.Setters.Add(new Setter(BackgroundProperty, SurfaceBrush));
+        listBox.Setters.Add(new Setter(ForegroundProperty, TextBrush));
+        listBox.Setters.Add(new Setter(BorderBrushProperty, EdgeBrush));
+        resources.Add(typeof(ListBox), listBox);
+
+        var listItem = new Style(typeof(ListBoxItem));
+        listItem.Setters.Add(new Setter(BackgroundProperty, SurfaceBrush));
+        listItem.Setters.Add(new Setter(ForegroundProperty, TextBrush));
+        var itemHover = new Trigger { Property = IsMouseOverProperty, Value = true };
+        itemHover.Setters.Add(new Setter(BackgroundProperty, HoverBrush));
+        listItem.Triggers.Add(itemHover);
+        var itemSelected = new Trigger { Property = ListBoxItem.IsSelectedProperty, Value = true };
+        itemSelected.Setters.Add(new Setter(BackgroundProperty, SelectionBrush));
+        itemSelected.Setters.Add(new Setter(ForegroundProperty, Brushes.White));
+        listItem.Triggers.Add(itemSelected);
+        resources.Add(typeof(ListBoxItem), listItem);
+
+        return resources;
+    }
+
+    private static ControlTemplate FlatButtonTemplate()
+    {
+        var border = new FrameworkElementFactory(typeof(Border));
+        border.SetValue(Border.BackgroundProperty, new TemplateBindingExtension(BackgroundProperty));
+        border.SetValue(Border.BorderBrushProperty, new TemplateBindingExtension(BorderBrushProperty));
+        border.SetValue(Border.BorderThicknessProperty, new TemplateBindingExtension(BorderThicknessProperty));
+        border.SetValue(Border.CornerRadiusProperty, new CornerRadius(3));
+
+        var content = new FrameworkElementFactory(typeof(ContentPresenter));
+        content.SetValue(HorizontalAlignmentProperty, HorizontalAlignment.Center);
+        content.SetValue(VerticalAlignmentProperty, VerticalAlignment.Center);
+        content.SetValue(MarginProperty, new TemplateBindingExtension(PaddingProperty));
+        border.AppendChild(content);
+
+        var template = new ControlTemplate(typeof(Button)) { VisualTree = border };
+        return template;
+    }
+
+    /// <summary>
+    /// A dark scroll bar: a track with a draggable thumb and invisible page buttons, so the
+    /// stock light arrows do not appear inside the dark journal and list.
+    /// </summary>
+    private static ControlTemplate ScrollBarTemplate()
+    {
+        return ParseTemplate(@"
+<ControlTemplate xmlns=""http://schemas.microsoft.com/winfx/2006/xaml/presentation""
+                 xmlns:x=""http://schemas.microsoft.com/winfx/2006/xaml""
+                 TargetType=""ScrollBar"">
+  <Grid Background=""#252526"">
+    <Track x:Name=""PART_Track"" IsDirectionReversed=""True"">
+      <Track.DecreaseRepeatButton>
+        <RepeatButton x:Name=""Decrease"" Command=""{x:Static ScrollBar.PageUpCommand}""
+                      Opacity=""0"" Focusable=""False"" IsTabStop=""False"" />
+      </Track.DecreaseRepeatButton>
+      <Track.Thumb>
+        <Thumb Background=""#3F3F46"">
+          <Thumb.Template>
+            <ControlTemplate TargetType=""Thumb"">
+              <Border x:Name=""Face"" Background=""{TemplateBinding Background}"" CornerRadius=""4"" Margin=""2"" />
+              <ControlTemplate.Triggers>
+                <Trigger Property=""IsMouseOver"" Value=""True"">
+                  <Setter TargetName=""Face"" Property=""Background"" Value=""#4A4A52"" />
+                </Trigger>
+                <Trigger Property=""IsDragging"" Value=""True"">
+                  <Setter TargetName=""Face"" Property=""Background"" Value=""#5A5A64"" />
+                </Trigger>
+              </ControlTemplate.Triggers>
+            </ControlTemplate>
+          </Thumb.Template>
+        </Thumb>
+      </Track.Thumb>
+      <Track.IncreaseRepeatButton>
+        <RepeatButton x:Name=""Increase"" Command=""{x:Static ScrollBar.PageDownCommand}""
+                      Opacity=""0"" Focusable=""False"" IsTabStop=""False"" />
+      </Track.IncreaseRepeatButton>
+    </Track>
+  </Grid>
+  <ControlTemplate.Triggers>
+    <Trigger Property=""Orientation"" Value=""Vertical"">
+      <Setter Property=""Width"" Value=""12"" />
+    </Trigger>
+    <Trigger Property=""Orientation"" Value=""Horizontal"">
+      <Setter Property=""Height"" Value=""12"" />
+      <Setter TargetName=""PART_Track"" Property=""IsDirectionReversed"" Value=""False"" />
+      <Setter TargetName=""Decrease"" Property=""Command"" Value=""{x:Static ScrollBar.PageLeftCommand}"" />
+      <Setter TargetName=""Increase"" Property=""Command"" Value=""{x:Static ScrollBar.PageRightCommand}"" />
+    </Trigger>
+  </ControlTemplate.Triggers>
+</ControlTemplate>");
+    }
+
+    /// <summary>
+    /// The stock check box draws a light system box; this one is a dark square with a green
+    /// mark, so the state stays readable on the dark theme.
+    /// </summary>
+    private static ControlTemplate CheckBoxTemplate()
+    {
+        return ParseTemplate(@"
+<ControlTemplate xmlns=""http://schemas.microsoft.com/winfx/2006/xaml/presentation""
+                 xmlns:x=""http://schemas.microsoft.com/winfx/2006/xaml""
+                 TargetType=""CheckBox"">
+  <StackPanel Orientation=""Horizontal"">
+    <Border x:Name=""Box"" Width=""14"" Height=""14"" CornerRadius=""2"" BorderThickness=""1""
+            BorderBrush=""#3F3F46"" Background=""#2A2A2B""
+            VerticalAlignment=""Center"" Margin=""0,0,6,0"">
+      <Path x:Name=""Mark"" Data=""M 2,7 L 5,10 L 11,3"" Stroke=""#3FB950"" StrokeThickness=""2""
+            Visibility=""Hidden"" HorizontalAlignment=""Center"" VerticalAlignment=""Center"" />
+    </Border>
+    <ContentPresenter RecognizesAccessKey=""True"" VerticalAlignment=""Center"" />
+  </StackPanel>
+  <ControlTemplate.Triggers>
+    <Trigger Property=""IsChecked"" Value=""True"">
+      <Setter TargetName=""Mark"" Property=""Visibility"" Value=""Visible"" />
+      <Setter TargetName=""Box"" Property=""BorderBrush"" Value=""#3FB950"" />
+    </Trigger>
+    <Trigger Property=""IsMouseOver"" Value=""True"">
+      <Setter TargetName=""Box"" Property=""BorderBrush"" Value=""#D6D6D6"" />
+    </Trigger>
+  </ControlTemplate.Triggers>
+</ControlTemplate>");
+    }
+
+    private static ControlTemplate ParseTemplate(string xaml)
+    {
+        return (ControlTemplate)System.Windows.Markup.XamlReader.Parse(xaml);
+    }
+    /// <summary>
+    /// One pid with the executable it belongs to, as the Python version showed it; the
+    /// list is cut at five pids so the label of a wide selection stays one line.
+    /// </summary>
+    private static string FormatPids(IReadOnlyList<int> pids, IReadOnlyDictionary<int, string>? names)
+    {
+        if (pids.Count == 0)
+        {
+            return "PIDs: not found";
+        }
+
+        var shown = new List<string>();
+        foreach (var pid in pids.OrderBy(pid => pid).Take(MaxShownPids))
+        {
+            var text = pid.ToString(CultureInfo.InvariantCulture);
+            if (names != null && names.TryGetValue(pid, out var name) && !string.IsNullOrEmpty(name))
+            {
+                text += "(" + name + ")";
+            }
+
+            shown.Add(text);
+        }
+
+        var label = "PIDs: " + string.Join(", ", shown);
+        if (pids.Count > MaxShownPids)
+        {
+            label += " +" + (pids.Count - MaxShownPids).ToString(CultureInfo.InvariantCulture) + " more";
+        }
+
+        return label;
     }
 
     private void Refresh()
@@ -285,9 +534,7 @@ internal sealed class MainWindow : Window
             }
 
             var pids = ProcessFilter.FindByNeedle(needle, scan.Rows);
-            _pidsLabel.Content = pids.Count == 0
-                ? "PIDs: not found"
-                : "PIDs: " + string.Join(", ", pids.OrderBy(pid => pid));
+            _pidsLabel.Content = FormatPids(pids.OrderBy(pid => pid).ToArray(), ProcessFilter.NameMap(scan.Rows, pids));
             _pidsLabel.Foreground = pids.Count == 0 ? RedBrush : GreenBrush;
             SetStatus(pids.Count == 0 ? "PIDs: not found" : "PIDs: " + pids.Count.ToString(CultureInfo.InvariantCulture));
         }
@@ -333,6 +580,7 @@ internal sealed class MainWindow : Window
             Height = 480,
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
         };
+        ApplyTheme(dialog);
         var panel = new DockPanel { Margin = new Thickness(8) };
         var search = new TextBox { Margin = new Thickness(0, 0, 0, 6) };
         DockPanel.SetDock(search, Dock.Top);
@@ -345,9 +593,12 @@ internal sealed class MainWindow : Window
         {
             var text = search.Text.Trim();
             list.Items.Clear();
-            foreach (var row in rows.Where(row => text.Length == 0
-                || row.Name.Contains(text, StringComparison.OrdinalIgnoreCase)
-                || (row.ExecutablePath != null && row.ExecutablePath.Contains(text, StringComparison.OrdinalIgnoreCase))))
+            foreach (var row in rows
+                .Where(row => text.Length == 0
+                    || row.Name.Contains(text, StringComparison.OrdinalIgnoreCase)
+                    || (row.ExecutablePath != null && row.ExecutablePath.Contains(text, StringComparison.OrdinalIgnoreCase)))
+                .OrderBy(row => row.Name, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(row => row.Pid))
             {
                 list.Items.Add(new ProcessItem(row));
             }
@@ -434,9 +685,7 @@ internal sealed class MainWindow : Window
         if (_controller.IsRunning)
         {
             var pids = _controller.TargetPids;
-            _pidsLabel.Content = pids.Count == 0
-                ? "PIDs: not found"
-                : "PIDs: " + string.Join(", ", pids);
+            _pidsLabel.Content = FormatPids(pids, _controller.ProcessNames);
             _pidsLabel.Foreground = pids.Count == 0 ? RedBrush : GreenBrush;
         }
     }

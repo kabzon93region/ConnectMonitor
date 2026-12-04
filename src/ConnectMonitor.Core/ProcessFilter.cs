@@ -108,6 +108,29 @@ public static class ProcessFilter
         return tracked;
     }
 
+    /// <summary>
+    /// Names of the given pids from one scan, so the window can print a pid with the
+    /// executable it belongs to. A pid that the scan no longer sees is left out.
+    /// </summary>
+    public static IReadOnlyDictionary<int, string> NameMap(IReadOnlyList<ProcessRow> rows, IReadOnlySet<int> pids)
+    {
+        var names = new Dictionary<int, string>();
+        if (rows == null || pids == null)
+        {
+            return names;
+        }
+
+        foreach (var row in rows)
+        {
+            if (pids.Contains(row.Pid) && !string.IsNullOrEmpty(row.Name))
+            {
+                names[row.Pid] = row.Name;
+            }
+        }
+
+        return names;
+    }
+
     /// <summary>Start time as the identity part of a key; a missing time cannot identify an instance.</summary>
     public static bool TryGetKey(ProcessRow row, out ProcessKey key)
     {

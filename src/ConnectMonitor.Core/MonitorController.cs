@@ -43,6 +43,7 @@ public sealed class MonitorController : IDisposable
     private DateTimeOffset? _startedAt;
     private IReadOnlyList<int> _seenPids = Array.Empty<int>();
     private IReadOnlyList<int> _lastTargets = Array.Empty<int>();
+    private IReadOnlyDictionary<int, string> _lastNames = new Dictionary<int, string>();
     private int _lastActive;
     private int _lastTracked;
     private string _status = "Ready";
@@ -137,6 +138,18 @@ public sealed class MonitorController : IDisposable
             lock (_sync)
             {
                 return _session?.TargetPids ?? _lastTargets;
+            }
+        }
+    }
+
+    /// <summary>Names of the tracked pids of the last scan, for the "PIDs:" label.</summary>
+    public IReadOnlyDictionary<int, string> ProcessNames
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _session?.ProcessNames ?? _lastNames;
             }
         }
     }
@@ -396,6 +409,7 @@ public sealed class MonitorController : IDisposable
         var lastActive = session.LastActive;
         var lastTargets = session.TargetPids;
         var lastTracked = session.TrackedPids.Count;
+        var lastNames = session.ProcessNames;
         session.Dispose();
         var message = traceProblem == null ? "Stopped" : "Stopped; " + traceProblem;
         lock (_sync)
@@ -403,6 +417,7 @@ public sealed class MonitorController : IDisposable
             _seenPids = seen;
             _lastActive = lastActive;
             _lastTargets = lastTargets;
+            _lastNames = lastNames;
             _lastTracked = lastTracked;
             _session = null;
             _trace = null;
@@ -454,6 +469,7 @@ public sealed class MonitorController : IDisposable
         {
             _lastActive = 0;
             _lastTargets = Array.Empty<int>();
+            _lastNames = new Dictionary<int, string>();
             _lastTracked = 0;
             _seenPids = Array.Empty<int>();
         }

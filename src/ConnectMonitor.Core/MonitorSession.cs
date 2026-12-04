@@ -74,6 +74,7 @@ public sealed class MonitorSession : IDisposable
     private IReadOnlyDictionary<int, ProcessKey> _keys = new Dictionary<int, ProcessKey>();
     private int[] _targetPids = Array.Empty<int>();
     private int[] _trackedPids = Array.Empty<int>();
+    private IReadOnlyDictionary<int, string> _names = new Dictionary<int, string>();
     private readonly HashSet<int> _seenTargets = new();
     private long _cycles;
     private int _active;
@@ -158,6 +159,12 @@ public sealed class MonitorSession : IDisposable
     /// <summary>Targets and their descendants of the last process scan.</summary>
     public IReadOnlyList<int> TrackedPids => Volatile.Read(ref _trackedPids);
 
+    /// <summary>
+    /// Names of the tracked pids from the last process scan, so the window can show the
+    /// executable next to its pid. An unknown pid is simply absent.
+    /// </summary>
+    public IReadOnlyDictionary<int, string> ProcessNames => Volatile.Read(ref _names);
+
     public DiagnosticsSnapshot Diagnostics => _diagnostics.Snapshot();
 
     /// <summary>Starts a session, or refuses when one is already running.</summary>
@@ -200,6 +207,7 @@ public sealed class MonitorSession : IDisposable
             _keys = new Dictionary<int, ProcessKey>();
             _targetPids = Array.Empty<int>();
             _trackedPids = Array.Empty<int>();
+            _names = new Dictionary<int, string>();
             lock (_sync)
             {
                 _seenTargets.Clear();
@@ -401,6 +409,7 @@ public sealed class MonitorSession : IDisposable
             Volatile.Write(ref _active, 0);
             Volatile.Write(ref _targetPids, Array.Empty<int>());
             Volatile.Write(ref _trackedPids, Array.Empty<int>());
+            Volatile.Write(ref _names, new Dictionary<int, string>());
         }
     }
 
@@ -500,6 +509,7 @@ public sealed class MonitorSession : IDisposable
             Volatile.Write(ref _track, new ProcessTrack(new HashSet<int>(), new HashSet<int>()));
             Volatile.Write(ref _targetPids, Array.Empty<int>());
             Volatile.Write(ref _trackedPids, Array.Empty<int>());
+            Volatile.Write(ref _names, new Dictionary<int, string>());
             return;
         }
 
@@ -519,6 +529,7 @@ public sealed class MonitorSession : IDisposable
         Volatile.Write(ref _track, new ProcessTrack(targets, tracked));
         Volatile.Write(ref _targetPids, targets.OrderBy(pid => pid).ToArray());
         Volatile.Write(ref _trackedPids, tracked.OrderBy(pid => pid).ToArray());
+        Volatile.Write(ref _names, ProcessFilter.NameMap(rows, tracked));
         lock (_sync)
         {
             _seenTargets.UnionWith(targets);

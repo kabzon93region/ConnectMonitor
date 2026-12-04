@@ -394,6 +394,27 @@ public sealed class SessionTests
     }
 
     [Fact]
+    public void NamesOfTheTargetAndItsChildAreKept()
+    {
+        var journal = new Journal(clock: () => SessionStart);
+        var rows = new[]
+        {
+            new ProcessRow(42, 1, "game.exe", @"C:\game.exe", SessionStart),
+            new ProcessRow(43, 42, "worker.exe", @"C:\worker.exe", SessionStart),
+        };
+        var session = NewSession(journal, new Diagnostics(), new FakeSockets(_ => Snapshot()), processes: new FakeProcesses(_ => rows));
+        session.Start(Request());
+        WaitUntil(() => session.Cycles >= 1, "the first scan happened");
+
+        var names = session.ProcessNames;
+        TestAssert.AreEqual("game.exe", names[42], "the target carries its executable name");
+        TestAssert.AreEqual("worker.exe", names[43], "the child carries its name too");
+
+        session.StopAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+        session.Dispose();
+    }
+
+    [Fact]
     public void WholeSnapshotFailureCountsEveryRequestedTable()
     {
         var journal = new Journal(clock: () => SessionStart);

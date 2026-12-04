@@ -80,6 +80,26 @@ public sealed class SessionUiTests
     }
 
     [Fact]
+    public void NamesOfTheTargetsStayForTheLabelAfterAStop()
+    {
+        using var controller = NewController(new FakeSockets(_ => Snapshot()), new FakeProcesses(), () => new FakeTrace());
+        controller.StartAsync("game.exe", TimeSpan.FromSeconds(1), true, true).GetAwaiter().GetResult();
+
+        var names = controller.ProcessNames;
+        TestAssert.IsTrue(names.ContainsKey(42), "the target pid has a name while the session runs");
+        TestAssert.AreEqual("game.exe", names[42], "the name is the executable of the row");
+
+        controller.StopAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+
+        var afterStop = controller.ProcessNames;
+        TestAssert.IsTrue(afterStop.ContainsKey(42), "the label keeps the name after the stop");
+        TestAssert.AreEqual("game.exe", afterStop[42], "the kept name is the same");
+
+        controller.Clear();
+        TestAssert.AreEqual(0, controller.ProcessNames.Count, "a clear leaves no names behind");
+    }
+
+    [Fact]
     public void RefusedTraceLeavesTheSocketsOnlyModeMarked()
     {
         using var controller = NewController(
