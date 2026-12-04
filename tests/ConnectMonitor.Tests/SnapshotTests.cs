@@ -1,7 +1,9 @@
 using System;
 using System.Buffers.Binary;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
+using System.Threading;
 using ConnectMonitor.Core;
 using ConnectMonitor.Windows;
 
@@ -94,6 +96,25 @@ public sealed class SnapshotTests
         TestAssert.AreEqual(1, found.Count, "the walk visits every pid once");
     }
 
+    [Fact]
+    public void ExecutablePathOfThisProcessIsCleanAndFilterable()
+    {
+        // The native call once returned UTF-16 bytes read as ANSI, so every path carried
+        // interleaved nulls and the window showed only its first half.
+        var source = new ProcessSnapshotSource();
+        var rows = source.ReadAsync(CancellationToken.None).GetAwaiter().GetResult();
+        var expected = Environment.ProcessPath;
+        TestAssert.IsNotNull(expected, "the process path of the test runner is known");
+        var row = rows.FirstOrDefault(candidate => candidate.Pid == Environment.ProcessId);
+        TestAssert.IsNotNull(row, "the scan sees the test process itself");
+        TestAssert.IsNotNull(row!.ExecutablePath, "the own executable path is readable");
+        TestAssert.IsFalse(row.ExecutablePath!.Contains('\0', StringComparison.Ordinal), "the path carries no null characters");
+        TestAssert.IsTrue(string.Equals(expected, row.ExecutablePath, StringComparison.OrdinalIgnoreCase), "the path equals the one .NET reports: " + row.ExecutablePath);
+
+        var directory = Path.GetDirectoryName(expected!) ?? string.Empty;
+        var found = ProcessFilter.FindByNeedle(directory, rows);
+        TestAssert.IsTrue(found.Contains(Environment.ProcessId), "a filter by a directory of the path finds the process");
+    }
     [Fact]
     public void NameMapNamesOnlyTheTrackedPids()
     {

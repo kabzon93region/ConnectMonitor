@@ -104,7 +104,15 @@ public sealed class ProcessSnapshotSource : IProcessSnapshotSource
             return null;
         }
 
-        return new string(buffer, 0, (int)size);
+        // The reported size includes the terminating null, which must not become part of the
+        // path: a path with a trailing '\0' compares unequal to the same path without it.
+        var length = (int)Math.Min(size, (uint)buffer.Length);
+        while (length > 0 && buffer[length - 1] == '\0')
+        {
+            length--;
+        }
+
+        return new string(buffer, 0, length);
     }
 
     private static DateTimeOffset? ReadCreationTime(IntPtr handle)
@@ -170,7 +178,9 @@ public sealed class ProcessSnapshotSource : IProcessSnapshotSource
         [DllImport("kernel32.dll", SetLastError = true)]
         internal static extern IntPtr OpenProcess(uint access, [MarshalAs(UnmanagedType.Bool)] bool inheritHandle, int processId);
 
-        [DllImport("kernel32.dll", EntryPoint = "QueryFullProcessImageNameW", SetLastError = true)]
+        // CharSet.Unicode is required: with the default ANSI marshalling the UTF-16 text the
+        // function writes came back as interleaved bytes and the path was unusable.
+        [DllImport("kernel32.dll", EntryPoint = "QueryFullProcessImageNameW", CharSet = CharSet.Unicode, SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]
         internal static extern bool QueryFullProcessImageNameW(IntPtr process, uint flags, [Out] char[] name, ref uint size);
 

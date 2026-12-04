@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -26,6 +27,7 @@ internal static class Program
     private const string LimitedMarker = "--limited";
     private const string SelfTestMarker = "--self-test";
     private const string RenderCheckMarker = "--render-check";
+    private const string ScanPathsMarker = "--scan-paths";
 
     [STAThread]
     public static int Main(string[] args)
@@ -38,6 +40,11 @@ internal static class Program
         if (args.Any(argument => string.Equals(argument, RenderCheckMarker, StringComparison.OrdinalIgnoreCase)))
         {
             return RenderCheck(args);
+        }
+
+        if (args.Any(argument => string.Equals(argument, ScanPathsMarker, StringComparison.OrdinalIgnoreCase)))
+        {
+            return ScanPaths();
         }
 
         var alreadyRelaunched = args.Any(argument => string.Equals(argument, ElevatedMarker, StringComparison.OrdinalIgnoreCase));
@@ -55,6 +62,32 @@ internal static class Program
         return 0;
     }
 
+    /// <summary>
+    /// Prints what the real process scan returns for every visible process: pid, name, path and
+    /// its length. Used to tell a cut path apart from a cut row.
+    /// </summary>
+    private static int ScanPaths()
+    {
+        try
+        {
+            var source = new ConnectMonitor.Windows.ProcessSnapshotSource();
+            var rows = source.ReadAsync(CancellationToken.None).GetAwaiter().GetResult();
+
+            foreach (var row in rows.OrderBy(row => row.Pid))
+            {
+                var path = row.ExecutablePath ?? "(none)";
+                Console.Error.WriteLine(
+                    row.Pid.ToString(CultureInfo.InvariantCulture) + "\t" + row.Name + "\t" + path.Length.ToString(CultureInfo.InvariantCulture) + "\t" + path);
+            }
+
+            return 0;
+        }
+        catch (Exception exception)
+        {
+            Console.Error.WriteLine("scan-paths failed: " + exception);
+            return 1;
+        }
+    }
     /// <summary>
     /// Draws the process list at a fixed size into a PNG and prints the measured widths, so the
     /// layout can be judged from the picture instead of from a guess.
