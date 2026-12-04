@@ -35,11 +35,24 @@ internal sealed class TestRunner
 
     private int Execute(string? filter)
     {
+        // The temp directory belongs to the machine, not to us: a locked-down %TEMP% must
+        // cost the log file, never the run.
         var directory = Path.Combine(Path.GetTempPath(), "connectmonitor-tests");
-        Directory.CreateDirectory(directory);
-        _logPath = Path.Combine(
-            directory,
-            string.Format(CultureInfo.InvariantCulture, "tests-{0}.log", DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture)));
+        try
+        {
+            Directory.CreateDirectory(directory);
+        }
+        catch (Exception exception) when (exception is UnauthorizedAccessException or IOException)
+        {
+            directory = string.Empty;
+            Console.WriteLine("WARN  the temp directory is not writable, the log stays in the console: " + exception.Message);
+        }
+
+        _logPath = directory.Length == 0
+            ? "console only"
+            : Path.Combine(
+                directory,
+                string.Format(CultureInfo.InvariantCulture, "tests-{0}.log", DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture)));
 
         Write("INFO", "start: C# tests, filter=" + (filter ?? "<none>") + ", log=" + _logPath);
         var cases = Discover(filter);
@@ -152,14 +165,21 @@ internal sealed class TestRunner
 
     private void Flush()
     {
+        if (_logPath == "console only")
+        {
+            Console.WriteLine("[log] unavailable: %TEMP% is not writable");
+            return;
+        }
+
         try
         {
             File.WriteAllLines(_logPath, _lines, new UTF8Encoding(false));
             Console.WriteLine("[log] " + _logPath);
         }
-        catch (IOException exception)
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
-            Console.Error.WriteLine("could not write the test log: " + exception.Message);
+            // An existing directory can still refuse the file: the run stays a run.
+            Console.WriteLine("[log] unavailable: " + exception.Message);
         }
     }
 

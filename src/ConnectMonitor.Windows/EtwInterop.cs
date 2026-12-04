@@ -281,6 +281,9 @@ internal static class EtwNative
     internal const int ErrorAlreadyExists = 183;
     internal const int ErrorWmiInstanceNotFound = 4201;
 
+    /// <summary>ControlTrace(STOP) accepted the stop and closes the session asynchronously.</summary>
+    internal const int ErrorCtxClosePending = 7007;
+
     internal const uint EventTraceRealTimeMode = 0x00000100;
     internal const uint EventTraceControlQuery = 0;
     internal const uint EventTraceControlStop = 1;

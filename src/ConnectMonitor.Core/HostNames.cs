@@ -62,7 +62,7 @@ public static class HostNames
         var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (var token in text.Split(new[] { ';', ',', ' ', '\t', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
         {
-            var candidate = token.Trim();
+            var candidate = NormalizeMappedIpv4(token.Trim());
             if (!IsIpv4(candidate))
             {
                 continue;
@@ -113,6 +113,22 @@ public static class HostNames
         }
 
         return true;
+    }
+
+    /// <summary>
+    /// An IPv4 address written in its IPv6-mapped form ("::ffff:198.18.8.69") is the same
+    /// address as the socket table shows, so the two spellings must meet. Anything else is
+    /// returned unchanged and then rejected by the IPv4 check.
+    /// </summary>
+    private static string NormalizeMappedIpv4(string token)
+    {
+        const string Prefix = "::ffff:";
+        if (token.StartsWith(Prefix, StringComparison.OrdinalIgnoreCase))
+        {
+            return token.Substring(Prefix.Length);
+        }
+
+        return token;
     }
 
     private static bool IsAsciiLetter(char character)

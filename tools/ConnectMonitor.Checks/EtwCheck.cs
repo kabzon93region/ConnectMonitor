@@ -294,26 +294,40 @@ internal static class EtwCheck
                 named.Count,
                 queries.Count == 0 ? "none" : queries[0].QueryName ?? "absent"));
 
+        // Only answers that carry the requested name prove anything about this query:
+        // other names of the same process are unrelated traffic, and an answer without
+        // the name cannot be attributed. The status decides whether an empty result
+        // field is a failure of the parser or an environment without an answer.
         var answers = snapshot
             .Where(item => item.Kind == EtwObservationKind.DnsResponse && item.HeaderProcessId == childPid)
             .ToList();
-        var withAddress = answers.Where(item => HasIpv4(item.QueryResults)).ToList();
-        if (childDnsAnswers > 0)
+        var namedAnswers = answers.Where(item => NameMatches(item.QueryName, DnsName)).ToList();
+        var successfulAnswers = namedAnswers.Where(item => item.Status == 0).ToList();
+        var withAddress = successfulAnswers.Where(item => HasIpv4(item.QueryResults)).ToList();
+        log.Info(string.Format(
+            CultureInfo.InvariantCulture,
+            "answers for the test process: {0}, with the requested name: {1}, successful: {2}; first: {3}",
+            answers.Count,
+            namedAnswers.Count,
+            successfulAnswers.Count,
+            answers.Count == 0 ? "none" : DescribeAnswer(answers[0])));
+        if (successfulAnswers.Count > 0)
         {
+            // A successful answer without an address is a parser failure, not an environment fact.
             checks.Add(withAddress.Count > 0);
             log.Check(
                 "DNS answer event carries an address",
                 withAddress.Count > 0,
                 string.Format(
                     CultureInfo.InvariantCulture,
-                    "answers={0}, with address={1}, first={2}",
-                    answers.Count,
+                    "successful answers={0}, with address={1}, first={2}",
+                    successfulAnswers.Count,
                     withAddress.Count,
-                    answers.Count == 0 ? "none" : Truncate(answers[0].QueryResults)));
+                    DescribeAnswer(successfulAnswers[0])));
         }
         else
         {
-            log.Warn("no successful DNS answer was available in this environment; the answer check is not counted");
+            log.Warn("no successful DNS answer for the requested name in this environment; the answer check is not counted");
         }
 
         var stoppedCleanly = !EtwSession.SessionExists(primaryName);
@@ -488,38 +502,10 @@ internal static class EtwCheck
         return string.Equals(observed.TrimEnd('.'), expected, StringComparison.OrdinalIgnoreCase);
     }
 
+    /// <summary>The same rule the app uses, so the check cannot pass on an address the app drops.</summary>
     private static bool HasIpv4(string? text)
     {
-        if (string.IsNullOrEmpty(text))
-        {
-            return false;
-        }
-
-        foreach (var token in text.Split(new[] { ';', ' ', ',' }, StringSplitOptions.RemoveEmptyEntries))
-        {
-            var parts = token.Split('.');
-            if (parts.Length != 4)
-            {
-                continue;
-            }
-
-            var valid = true;
-            foreach (var part in parts)
-            {
-                if (!byte.TryParse(part, NumberStyles.Integer, CultureInfo.InvariantCulture, out _))
-                {
-                    valid = false;
-                    break;
-                }
-            }
-
-            if (valid)
-            {
-                return true;
-            }
-        }
-
-        return false;
+        return HostNames.ExtractIpv4(text).Count > 0;
     }
 
     private static string Hex(byte[]? value)
@@ -535,6 +521,18 @@ internal static class EtwCheck
         }
 
         return value.Length <= 120 ? value : value.Substring(0, 120) + "...";
+    }
+
+    /// <summary>One answer in a log line: id, requested name, status and the raw result field.</summary>
+    private static string DescribeAnswer(EtwObservation answer)
+    {
+        return string.Format(
+            CultureInfo.InvariantCulture,
+            "id={0}, name={1}, status={2}, results={3}",
+            answer.EventId,
+            answer.QueryName ?? "absent",
+            answer.Status?.ToString(CultureInfo.InvariantCulture) ?? "absent",
+            Truncate(answer.QueryResults));
     }
 
     private static string? ReadOption(string[] args, string name)

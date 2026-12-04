@@ -228,7 +228,9 @@ public sealed class EtwSession : IDisposable
             if (_traceHandle != 0)
             {
                 var closeCode = EtwNative.CloseTrace(_traceHandle);
-                if (closeCode != EtwNative.ErrorSuccess)
+                // A pending close is the accepted result: the consumer ends when CloseTrace
+                // asked it to, and the session itself is stopped below.
+                if (closeCode != EtwNative.ErrorSuccess && closeCode != EtwNative.ErrorCtxClosePending)
                 {
                     stopCode = closeCode;
                 }
@@ -609,7 +611,20 @@ public sealed class EtwSession : IDisposable
         try
         {
             var code = EtwNative.ControlTraceW(_sessionHandle, SessionName, buffer, EtwNative.EventTraceControlStop);
-            // A session that is already gone is the state the caller asked for.
+            // A session that is already gone is the state the caller asked for. A pending close
+            // is also an accepted stop: the session disappears right after, so wait for it
+            // instead of reporting a failure the caller would have to explain.
+            if (code == EtwNative.ErrorCtxClosePending)
+            {
+                var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(2);
+                while (DateTime.UtcNow < deadline && SessionExists(SessionName))
+                {
+                    Thread.Sleep(20);
+                }
+
+                return SessionExists(SessionName) ? code : 0;
+            }
+
             return code == EtwNative.ErrorSuccess || code == EtwNative.ErrorWmiInstanceNotFound ? 0 : code;
         }
         finally

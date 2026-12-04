@@ -283,6 +283,14 @@ public sealed class EvidenceTests
         TestAssert.AreEqual(1, HostNames.ExtractIpv4("93.184.215.14,93.184.215.14").Count, "a duplicate is dropped");
         TestAssert.AreEqual(0, HostNames.ExtractIpv4("not an address").Count, "text yields no address");
         TestAssert.AreEqual(0, HostNames.ExtractIpv4("300.1.1.1").Count, "an out-of-range part yields no address");
+
+        // The resolver in this environment answers with IPv4 addresses in their IPv6-mapped
+        // form; the socket table shows the plain IPv4 spelling, so both must meet.
+        var mapped = HostNames.ExtractIpv4("::ffff:198.18.8.69;");
+        TestAssert.AreEqual(1, mapped.Count, "a mapped address is recognised");
+        TestAssert.AreEqual("198.18.8.69", mapped[0], "the mapped address is stored as plain IPv4");
+        TestAssert.AreEqual(1, HostNames.ExtractIpv4("::FFFF:198.18.8.69").Count, "the prefix is case-insensitive");
+        TestAssert.AreEqual(0, HostNames.ExtractIpv4("::ffff:300.1.1.1").Count, "a mapped range violation is still rejected");
     }
 
     private static EtwObservation Afd(
