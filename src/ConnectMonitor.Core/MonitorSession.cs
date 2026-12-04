@@ -53,6 +53,13 @@ public sealed class MonitorSession : IDisposable
     private const int DefaultQueueCapacity = 4096;
     private const int EventsPerCycle = 512;
 
+    /// <summary>
+    /// A trace can lose events for minutes on end. The loss is real and stays in the journal,
+    /// but one line per window keeps it readable; the total is repeated on the next line and
+    /// flushed at the stop, so no drop goes unreported.
+    /// </summary>
+    private static readonly TimeSpan LossLineInterval = TimeSpan.FromSeconds(10);
+
     private readonly Journal _journal;
     private readonly Diagnostics _diagnostics;
     private readonly IProcessSnapshotSource _processes;
@@ -69,6 +76,10 @@ public sealed class MonitorSession : IDisposable
     private ConnectEvidence? _connects;
     private DnsEvidence? _dns;
     private TraceLostCounters? _lastCounters;
+    private TraceLostCounters? _reportedCounters;
+    private bool _countersKnown;
+    private DateTimeOffset _lossLineAt;
+    private bool _lossLinePending;
     private DateTimeOffset _startedAt;
     private ProcessTrack _track = new(new HashSet<int>(), new HashSet<int>());
     private IReadOnlyDictionary<int, ProcessKey> _keys = new Dictionary<int, ProcessKey>();
@@ -203,6 +214,9 @@ public sealed class MonitorSession : IDisposable
             _connects = new ConnectEvidence(_startedAt);
             _dns = new DnsEvidence(now: () => _clock());
             _lastCounters = null;
+            _reportedCounters = null;
+            _countersKnown = false;
+            _lossLinePending = false;
             _track = new ProcessTrack(new HashSet<int>(), new HashSet<int>());
             _keys = new Dictionary<int, ProcessKey>();
             _targetPids = Array.Empty<int>();
@@ -279,6 +293,13 @@ public sealed class MonitorSession : IDisposable
         DrainEvents(flushAll: true);
         lock (_sync)
         {
+            // A drop measured inside the current window has no line yet: the stop writes it so
+            // the total is never lost with the window.
+            if (_lossLinePending && _lastCounters != null)
+            {
+                WriteLossLine(_lastCounters, _clock());
+            }
+
             _running = false;
             _loop = null;
             _cancel = null;
@@ -326,6 +347,9 @@ public sealed class MonitorSession : IDisposable
         {
             lock (_sync)
             {
+                // The counters cannot be read right now. The next readable value has to refresh
+                // the diagnostics even when it did not grow, so "not measured" is not final.
+                _countersKnown = false;
                 _diagnostics.UpdateEventCounters(null);
             }
 
@@ -340,10 +364,19 @@ public sealed class MonitorSession : IDisposable
             var previous = _lastCounters;
             if (previous != null && (Decreased(counters, previous) || !Grew(counters, previous)))
             {
-                // A stale, partial or repeated read from a second caller adds nothing.
+                if (!_countersKnown)
+                {
+                    // Measured again with the same values: nothing was lost in between, but the
+                    // diagnostics have to leave the state "not measured".
+                    _countersKnown = true;
+                    _diagnostics.UpdateEventCounters(counters);
+                }
+
+                // A stale, partial or repeated read from a second caller adds nothing else.
                 return;
             }
 
+            _countersKnown = true;
             _lastCounters = counters;
             var lost = previous == null
                 ? counters.SessionEventsLost > 0 || counters.SessionRealTimeBuffersLost > 0 || counters.ConsumerEventsLost > 0
@@ -362,13 +395,58 @@ public sealed class MonitorSession : IDisposable
                 return;
             }
 
+            var now = _clock();
+            if (_reportedCounters != null && now - _lossLineAt < LossLineInterval)
+            {
+                // The owners were reset above already; only the journal line waits for the end of
+                // the window, and the stop flushes it.
+                _lossLinePending = true;
+                return;
+            }
+
+            WriteLossLine(counters, now);
+        }
+    }
+
+    /// <summary>
+    /// Writes the loss line. The first one says what a loss means for the owners, the following
+    /// ones carry the running total and the growth since the previous line. Called under
+    /// <c>_sync</c> only.
+    /// </summary>
+    private void WriteLossLine(TraceLostCounters counters, DateTimeOffset now)
+    {
+        var first = _reportedCounters == null;
+        var growth = first ? 0 : Growth(counters, _reportedCounters!);
+        _reportedCounters = counters;
+        _lossLineAt = now;
+        _lossLinePending = false;
+
+        if (first)
+        {
             _journal.AddInfo(string.Format(
                 CultureInfo.InvariantCulture,
                 "Connection events lost: system lost={0} buffers={1} consumer={2}; socket owners from before the loss are not used.",
                 counters.SessionEventsLost,
                 counters.SessionRealTimeBuffersLost,
                 counters.ConsumerEventsLost));
+            return;
         }
+
+        _journal.AddInfo(string.Format(
+            CultureInfo.InvariantCulture,
+            "Connection events lost: system lost={0} buffers={1} consumer={2} (+{3} since the previous line).",
+            counters.SessionEventsLost,
+            counters.SessionRealTimeBuffersLost,
+            counters.ConsumerEventsLost,
+            growth));
+    }
+
+    /// <summary>Counters that only grow, so the caller has already ruled out a decrease.</summary>
+    private static ulong Growth(TraceLostCounters next, TraceLostCounters previous)
+    {
+        return (next.SessionEventsLost - previous.SessionEventsLost)
+            + (next.SessionRealTimeBuffersLost - previous.SessionRealTimeBuffersLost)
+            + (next.ConsumerEventsLost - previous.ConsumerEventsLost);
     }
 
     /// <summary>

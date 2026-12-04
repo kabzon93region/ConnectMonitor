@@ -554,6 +554,8 @@ public sealed class SessionTests
 
         TestAssert.AreEqual(40UL, session.Diagnostics.EventCounters!.SessionEventsLost, "the diagnostics end at the largest counters");
 
+        session.StopAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+
         var reported = ReportedLosses(journal);
         TestAssert.IsTrue(reported.Count is >= 1 and <= 40, "some losses are reported: " + reported.Count.ToString(System.Globalization.CultureInfo.InvariantCulture));
         TestAssert.AreEqual(40UL, reported[^1], "the last reported loss is the largest one");
@@ -562,7 +564,51 @@ public sealed class SessionTests
             TestAssert.IsTrue(reported[index] > reported[index - 1], "the reported losses only grow");
         }
 
+        session.Dispose();
+    }
+
+    [Fact]
+    public void LossLinesWaitForTheWindowAndTheStopCarriesTheTotal()
+    {
+        var now = SessionStart;
+        var journal = new Journal(clock: () => now);
+        var session = NewSession(journal, new Diagnostics(), new FakeSockets(_ => Snapshot()), clock: () => now);
+        session.Start(Request());
+
+        session.UpdateEventCounters(new TraceLostCounters(10, 0, 0));
+        TestAssert.AreEqual(1, ReportedLosses(journal).Count, "the first loss is written at once");
+        TestAssert.IsTrue(
+            journal.Entries[^1].Text.Contains("socket owners from before the loss are not used", StringComparison.Ordinal),
+            "the first line explains what the loss means: " + journal.Entries[^1].Text);
+
+        for (var step = 1; step <= 5; step++)
+        {
+            now = now.AddSeconds(1);
+            session.UpdateEventCounters(new TraceLostCounters((ulong)(10 + step), 0, 0));
+        }
+
+        TestAssert.AreEqual(1, ReportedLosses(journal).Count, "the window keeps the following lines back");
+
+        now = now.AddSeconds(10);
+        session.UpdateEventCounters(new TraceLostCounters(20, 0, 0));
+
+        var reported = ReportedLosses(journal);
+        TestAssert.AreEqual(2, reported.Count, "the window lets one line through");
+        TestAssert.AreEqual(20UL, reported[^1], "the line carries the running total");
+        TestAssert.IsTrue(
+            journal.Entries[^1].Text.Contains("(+10 since the previous line)", StringComparison.Ordinal),
+            "the line carries the growth: " + journal.Entries[^1].Text);
+
+        now = now.AddSeconds(1);
+        session.UpdateEventCounters(new TraceLostCounters(30, 0, 0));
+        TestAssert.AreEqual(2, ReportedLosses(journal).Count, "the next drop waits for the window again");
+
         session.StopAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+
+        reported = ReportedLosses(journal);
+        TestAssert.AreEqual(3, reported.Count, "the stop writes the drop the window held back");
+        TestAssert.AreEqual(30UL, reported[^1], "the stop line carries the total");
+
         session.Dispose();
     }
 
@@ -578,6 +624,27 @@ public sealed class SessionTests
 
         TestAssert.AreEqual(5UL, session.Diagnostics.EventCounters!.SessionEventsLost, "a read with a smaller field is ignored as a whole");
         TestAssert.AreEqual(2UL, session.Diagnostics.EventCounters.SessionRealTimeBuffersLost, "the newer known value is kept");
+
+        session.StopAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+        session.Dispose();
+    }
+
+    [Fact]
+    public void AnUnreadableCounterLeavesTheNotMeasuredStateOnceItIsRead()
+    {
+        var journal = new Journal(clock: () => SessionStart);
+        var session = NewSession(journal, new Diagnostics(), new FakeSockets(_ => Snapshot()));
+        session.Start(Request());
+
+        session.UpdateEventCounters(new TraceLostCounters(5, 0, 0));
+        session.UpdateEventCounters(null);
+        TestAssert.IsNull(session.Diagnostics.EventCounters, "an unread counter is not a zero");
+
+        session.UpdateEventCounters(new TraceLostCounters(5, 0, 0));
+
+        TestAssert.IsNotNull(session.Diagnostics.EventCounters, "the diagnostics leave \"not measured\" when the counter is read again");
+        TestAssert.AreEqual(5UL, session.Diagnostics.EventCounters!.SessionEventsLost, "the read value is the measured one");
+        TestAssert.AreEqual(1, ReportedLosses(journal).Count, "the same counters are not a new loss");
 
         session.StopAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
         session.Dispose();
@@ -690,14 +757,15 @@ public sealed class SessionTests
         Diagnostics diagnostics,
         ISocketSnapshotSource sockets,
         FakeProcesses? processes = null,
-        int queueCapacity = 4096)
+        int queueCapacity = 4096,
+        Func<DateTimeOffset>? clock = null)
     {
         return new MonitorSession(
             journal,
             diagnostics,
             processes ?? new FakeProcesses(),
             sockets,
-            clock: () => SessionStart,
+            clock: clock ?? (() => SessionStart),
             queueCapacity);
     }
 

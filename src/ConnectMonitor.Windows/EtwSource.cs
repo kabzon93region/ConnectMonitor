@@ -34,6 +34,10 @@ public sealed class EtwSession : IDisposable
 
     private const int TextBufferSize = 4096;
     private const int ErrorTimeout = 1460;
+    private const int TraceBufferSizeKb = 128;
+    private const int TraceMinimumBuffersFloor = 32;
+    private const int TraceMaximumBuffersFloor = 128;
+    private const int NameBufferChars = 512;
 
     private readonly EtwProviderSubscription[] _providers;
     private readonly TdhPropertyReader _reader = new();
@@ -76,6 +80,18 @@ public sealed class EtwSession : IDisposable
     public event Action<EtwSourceException>? Faulted;
 
     public string SessionName { get; }
+
+    /// <summary>Sessions of earlier runs that <see cref="Start"/> stopped before starting.</summary>
+    public int RemovedStaleSessions { get; private set; }
+
+    /// <summary>Code of the last session enumeration; 122 means "array too small, count is valid".</summary>
+    public static int LastEnumerateCode { get; private set; }
+
+    /// <summary>Number of running sessions reported by the last enumeration.</summary>
+    public static int LastEnumerateCount { get; private set; }
+
+    /// <summary>True when the last enumeration read every running session, not just some of them.</summary>
+    public static bool LastEnumerateComplete { get; private set; }
 
     public bool IsRunning => Volatile.Read(ref _started) == 1 && Volatile.Read(ref _stopping) == 0;
 
@@ -143,6 +159,293 @@ public sealed class EtwSession : IDisposable
         }
     }
 
+    /// <summary>
+    /// The part of a name made by <see cref="CreateUniqueName"/> before the owner pid.
+    /// </summary>
+    public static string SessionPrefixOf(string sessionName)
+    {
+        if (sessionName == null)
+        {
+            return string.Empty;
+        }
+
+        var parts = sessionName.Split('-');
+        return parts.Length < 3 ? string.Empty : string.Join("-", parts, 0, parts.Length - 2);
+    }
+
+    /// <summary>The pid written into a name made by <see cref="CreateUniqueName"/>, or 0.</summary>
+    public static int OwnerPidOf(string sessionName)
+    {
+        if (sessionName == null)
+        {
+            return 0;
+        }
+
+        var parts = sessionName.Split('-');
+        if (parts.Length < 3
+            || !int.TryParse(parts[^2], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var pid)
+            || pid <= 0)
+        {
+            return 0;
+        }
+
+        return pid;
+    }
+
+    /// <summary>
+    /// The moment written into a name made by <see cref="CreateUniqueName"/>; false when the last
+    /// part is not a UTC tick count, so a name that merely looks like ours is not treated as ours.
+    /// </summary>
+    public static bool TrySessionCreatedAt(string sessionName, out DateTimeOffset createdUtc)
+    {
+        createdUtc = default;
+        if (sessionName == null)
+        {
+            return false;
+        }
+
+        var parts = sessionName.Split('-');
+        if (parts.Length < 3
+            || !long.TryParse(parts[^1], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var ticks)
+            || ticks <= 0
+            || ticks > DateTimeOffset.MaxValue.Ticks)
+        {
+            return false;
+        }
+
+        createdUtc = new DateTimeOffset(ticks, TimeSpan.Zero);
+        return true;
+    }
+
+    /// <summary>
+    /// True when the session name belongs to this session's family: same prefix and a moment that
+    /// was written by <see cref="CreateUniqueName"/>. A name that merely looks similar is not ours.
+    /// </summary>
+    public bool Owns(string sessionName)
+    {
+        var prefix = SessionPrefixOf(SessionName);
+        return prefix.Length > 0
+            && !string.Equals(sessionName, SessionName, StringComparison.Ordinal)
+            && string.Equals(SessionPrefixOf(sessionName), prefix, StringComparison.Ordinal)
+            && TrySessionCreatedAt(sessionName, out _);
+    }
+
+    /// <summary>
+    /// True when nobody consumes this session any more: its owner process is gone, or the pid in
+    /// its name now belongs to a process that started after the session was created.
+    /// </summary>
+    public bool IsStale(string sessionName)
+    {
+        if (!Owns(sessionName) || !TrySessionCreatedAt(sessionName, out var createdAt))
+        {
+            return false;
+        }
+        var owner = OwnerPidOf(sessionName);
+        if (owner == 0)
+        {
+            return false;
+        }
+
+        var started = OwnerStartedAt(owner);
+        if (started == null)
+        {
+            // The owner cannot be inspected (or is gone): only a missing process makes it stale.
+            return !IsOwnerProcessAlive(owner);
+        }
+
+        return started.Value > createdAt;
+    }
+
+    /// <summary>Start time of the process, or null when it is gone or cannot be inspected.</summary>
+    private static DateTimeOffset? OwnerStartedAt(int pid)
+    {
+        try
+        {
+            using var process = System.Diagnostics.Process.GetProcessById(pid);
+            return new DateTimeOffset(process.StartTime.ToUniversalTime(), TimeSpan.Zero);
+        }
+        catch (Exception exception) when (exception is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            return null;
+        }
+    }
+
+
+    /// <summary>
+    /// Stops the sessions of earlier runs that nobody consumes. A killed window leaves its
+    /// session running: it keeps collecting every event of the shared providers, its own buffer
+    /// pool fills up, and the system then drops the events of the newer sessions as well, so the
+    /// live window shows nothing but losses. Only names with the prefix of this session and a
+    /// dead owner pid are stopped; the session of a running copy is left alone.
+    /// </summary>
+    public int RemoveStaleSessions()
+    {
+        var removed = 0;
+        foreach (var name in RunningSessions())
+        {
+            if (!IsStale(name))
+            {
+                continue;
+            }
+
+            var buffer = CreatePropertiesBuffer(name, out _, out _);
+            try
+            {
+                if (EtwNative.ControlTraceW(0, name, buffer, EtwNative.EventTraceControlStop) == EtwNative.ErrorSuccess)
+                {
+                    removed++;
+                }
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(buffer);
+            }
+        }
+
+        RemovedStaleSessions = removed;
+        return removed;
+    }
+
+    /// <summary>
+    /// True when a "no sessions" answer of the controller means that no session is running, and
+    /// not that the caller was refused: a refusal has to be reported as an error, never as an
+    /// empty list.
+    /// </summary>
+    public static bool IsEmptyAnswerFinal(int code)
+    {
+        return code == EtwNative.ErrorSuccess
+            || code == EtwNative.ErrorInsufficientBuffer
+            || code == EtwNative.ErrorMoreData;
+    }
+
+    /// <summary>Names of the running sessions; an unprivileged caller gets an empty list.</summary>
+    public static List<string> RunningSessions()
+    {
+        var names = new List<string>();
+        LastEnumerateComplete = false;
+        for (var attempt = 0; attempt < 3; attempt++)
+        {
+            var probe = EtwNative.QueryAllTracesW(IntPtr.Zero, 0, out var count);
+            LastEnumerateCode = probe;
+            LastEnumerateCount = count;
+            if (count <= 0)
+            {
+                // No session is running. Nothing to read is a complete answer, but only when the
+                // trace controller accepted the query; an access denial is not "no sessions".
+                LastEnumerateComplete = IsEmptyAnswerFinal(probe);
+                return names;
+            }
+
+            if (probe != EtwNative.ErrorInsufficientBuffer && probe != EtwNative.ErrorMoreData)
+            {
+                return names;
+            }
+
+            // A session can appear between the count and the fill: one spare block each time.
+            names.Clear();
+            var code = ReadSessions(count + 1, names);
+            if (code == EtwNative.ErrorSuccess)
+            {
+                LastEnumerateComplete = true;
+                return names;
+            }
+
+            if (code != EtwNative.ErrorMoreData)
+            {
+                return names;
+            }
+        }
+
+        return names;
+    }
+
+    /// <summary>Fills one properties block per running session and reads the session names back.</summary>
+    private static int ReadSessions(int count, List<string> names)
+    {
+        var size = Marshal.SizeOf<EventTraceProperties>();
+        var entrySize = size + (NameBufferChars * 2);
+        var array = Marshal.AllocHGlobal(count * IntPtr.Size);
+        var blocks = new IntPtr[count];
+        try
+        {
+            for (var index = 0; index < count; index++)
+            {
+                var block = Marshal.AllocHGlobal(entrySize);
+                blocks[index] = block;
+                for (var offset = 0; offset < entrySize; offset++)
+                {
+                    Marshal.WriteByte(block, offset, 0);
+                }
+
+                var properties = new EventTraceProperties
+                {
+                    Wnode = new WnodeHeader { BufferSize = (uint)entrySize },
+                    LoggerNameOffset = (uint)size,
+                };
+                Marshal.StructureToPtr(properties, block, false);
+                Marshal.WriteIntPtr(array, index * IntPtr.Size, block);
+            }
+
+            var code = EtwNative.QueryAllTracesW(array, count, out var filled);
+            if (code != EtwNative.ErrorSuccess)
+            {
+                return code;
+            }
+
+            for (var index = 0; index < filled && index < count; index++)
+            {
+                var properties = Marshal.PtrToStructure<EventTraceProperties>(blocks[index]);
+                var offset = (int)properties.LoggerNameOffset;
+                if (offset <= 0 || offset >= entrySize)
+                {
+                    continue;
+                }
+
+                var name = Marshal.PtrToStringUni(blocks[index] + offset);
+                if (!string.IsNullOrEmpty(name))
+                {
+                    names.Add(name!);
+                }
+            }
+
+            return code;
+        }
+        finally
+        {
+            foreach (var block in blocks)
+            {
+                if (block != IntPtr.Zero)
+                {
+                    Marshal.FreeHGlobal(block);
+                }
+            }
+
+            Marshal.FreeHGlobal(array);
+        }
+    }
+
+    public static bool IsOwnerProcessAlive(int pid)
+    {
+        try
+        {
+            using var process = System.Diagnostics.Process.GetProcessById(pid);
+            return !process.HasExited;
+        }
+        catch (ArgumentException)
+        {
+            return false;
+        }
+        catch (InvalidOperationException)
+        {
+            return false;
+        }
+        catch (System.ComponentModel.Win32Exception)
+        {
+            // A process we may not inspect is treated as alive: its session is left alone.
+            return true;
+        }
+    }
+
     /// <summary>Starts the session and the trace thread. Throws <see cref="EtwSourceException"/> with the Win32 code.</summary>
     public void Start()
     {
@@ -159,6 +462,11 @@ public sealed class EtwSession : IDisposable
                     "an ETW session with the name '" + SessionName + "' already exists; it is not restarted",
                     EtwNative.ErrorAlreadyExists);
             }
+
+            // A session left behind by a killed window starves the shared real-time pool, so the
+            // new session loses every event. Best effort: without the trace privilege nothing is
+            // removed here and the start below reports the real error.
+            _ = RemoveStaleSessions();
 
             _propertiesBuffer = CreatePropertiesBuffer(SessionName, out _nameBuffer, out _);
             var code = EtwNative.StartTraceW(out _sessionHandle, SessionName, _propertiesBuffer);
@@ -335,6 +643,12 @@ public sealed class EtwSession : IDisposable
             Marshal.WriteByte(buffer, index, 0);
         }
 
+        // A real-time consumer that falls behind drops events, and every drop makes the socket
+        // owners learned before it unusable. The data events are thrown away after the read, but
+        // they still take buffer space: the pool therefore keeps room for a burst instead of the
+        // default few buffers.
+        var minimumBuffers = Math.Max(TraceMinimumBuffersFloor, Environment.ProcessorCount * 2);
+        var maximumBuffers = Math.Max(TraceMaximumBuffersFloor, minimumBuffers * 2);
         var properties = new EventTraceProperties
         {
             Wnode = new WnodeHeader
@@ -343,6 +657,9 @@ public sealed class EtwSession : IDisposable
                 Flags = EtwNative.WnodeFlagTracedGuid,
                 ClientContext = 1,
             },
+            BufferSize = TraceBufferSizeKb,
+            MinimumBuffers = (uint)minimumBuffers,
+            MaximumBuffers = (uint)maximumBuffers,
             LogFileMode = EtwNative.EventTraceRealTimeMode,
             FlushTimer = 1,
             LogFileNameOffset = 0,

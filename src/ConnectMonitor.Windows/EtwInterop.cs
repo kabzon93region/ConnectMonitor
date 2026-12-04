@@ -278,6 +278,7 @@ internal static class EtwNative
     internal const int ErrorSuccess = 0;
     internal const int ErrorAccessDenied = 5;
     internal const int ErrorInsufficientBuffer = 122;
+    internal const int ErrorMoreData = 234;
     internal const int ErrorAlreadyExists = 183;
     internal const int ErrorWmiInstanceNotFound = 4201;
 
@@ -298,6 +299,14 @@ internal static class EtwNative
 
     [DllImport("advapi32.dll", EntryPoint = "ControlTraceW", CharSet = CharSet.Unicode, SetLastError = true)]
     internal static extern int ControlTraceW(ulong sessionHandle, string? sessionName, IntPtr properties, uint controlCode);
+
+    /// <summary>
+    /// Fills one properties block per running session; an empty array returns
+    /// <see cref="ErrorInsufficientBuffer"/> and the number of sessions, which is how the caller
+    /// sizes the array.
+    /// </summary>
+    [DllImport("advapi32.dll", EntryPoint = "QueryAllTracesW", SetLastError = true)]
+    internal static extern int QueryAllTracesW(IntPtr propertiesArray, int propertyArrayCount, out int loggerCount);
 
     [DllImport("advapi32.dll", EntryPoint = "EnableTraceEx2", SetLastError = true)]
     internal static extern int EnableTraceEx2(
