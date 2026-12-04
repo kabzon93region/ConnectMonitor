@@ -58,6 +58,16 @@ internal sealed class MainWindow : Window
   </Grid>
 </DataTemplate>");
 
+    /// <summary>
+    /// A non-virtualizing stack for the process list: the stock panel measures every row with
+    /// the width of the window, which is what cut long paths at the right edge.
+    /// </summary>
+    private static readonly ItemsPanelTemplate PlainStackPanelTemplate = (ItemsPanelTemplate)System.Windows.Markup.XamlReader.Parse(@"
+<ItemsPanelTemplate xmlns=""http://schemas.microsoft.com/winfx/2006/xaml/presentation""
+                    xmlns:x=""http://schemas.microsoft.com/winfx/2006/xaml"">
+  <StackPanel />
+</ItemsPanelTemplate>");
+
     private readonly bool _elevated;
     private readonly MonitorController _controller;
     private readonly DispatcherTimer _timer;
@@ -596,8 +606,8 @@ internal sealed class MainWindow : Window
         {
             Title = "All processes",
             Owner = this,
-            Width = 780,
-            Height = 520,
+            Width = 900,
+            Height = 560,
             MinWidth = 480,
             MinHeight = 320,
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
@@ -607,15 +617,7 @@ internal sealed class MainWindow : Window
         var search = new TextBox { Margin = new Thickness(0, 0, 0, 6) };
         DockPanel.SetDock(search, Dock.Top);
         panel.Children.Add(search);
-        var list = new ListBox
-        {
-            FontFamily = new FontFamily("Consolas"),
-            // The path of a long executable must stay readable: the row keeps the full text
-            // and the list scrolls sideways instead of cutting it at the edge.
-            HorizontalContentAlignment = HorizontalAlignment.Left,
-            ItemTemplate = ProcessRowTemplate,
-        };
-        ScrollViewer.SetHorizontalScrollBarVisibility(list, ScrollBarVisibility.Auto);
+        var list = CreateProcessList();
         panel.Children.Add(list);
         dialog.Content = panel;
 
@@ -646,6 +648,74 @@ internal sealed class MainWindow : Window
         };
         Fill();
         dialog.ShowDialog();
+    }
+
+    /// <summary>
+    /// The process list of the dialog. Built in one place so the self-test lays out exactly
+    /// the control the owner sees.
+    /// </summary>
+    private static ListBox CreateProcessList()
+    {
+        var list = new ListBox
+        {
+            FontFamily = new FontFamily("Consolas"),
+            // The stock list stacks its rows in a virtualizing panel that gives every row the
+            // width of the window, and the path is then cut at the edge. A plain panel lets a
+            // row take its full width and the list scrolls sideways instead.
+            ItemsPanel = PlainStackPanelTemplate,
+            HorizontalContentAlignment = HorizontalAlignment.Left,
+            ItemTemplate = ProcessRowTemplate,
+        };
+        ScrollViewer.SetHorizontalScrollBarVisibility(list, ScrollBarVisibility.Auto);
+        ScrollViewer.SetCanContentScroll(list, false);
+        return list;
+    }
+
+    /// <summary>
+    /// Lays the real list out at a narrow width without showing it and reports three facts
+    /// that keep a long path readable: the list scrolls by pixels, its rows are stacked by a
+    /// plain panel instead of the virtualizing one that hands every row the window width, and
+    /// the widest row is really wider than the viewport.
+    /// </summary>
+    internal static (bool PixelScrolling, bool PlainPanel, double Extent, double Viewport) MeasureProcessList()
+    {
+        var list = CreateProcessList();
+        var path = @"C:\Program Files\Google\Chrome\Application\chrome.exe";
+        list.Items.Add(new ProcessItem(new ProcessRow(4242, 1, "chrome.exe", path, null)));
+
+        var host = new Grid { Width = 400, Height = 300 };
+        host.Children.Add(list);
+        host.Measure(new Size(400, 300));
+        host.Arrange(new Rect(0, 0, 400, 300));
+        host.UpdateLayout();
+
+        var viewer = FindScrollViewer(list);
+        var panel = list.ItemsPanel?.LoadContent() as Panel;
+        return (
+            ScrollViewer.GetCanContentScroll(list) == false,
+            panel is StackPanel,
+            viewer?.ExtentWidth ?? 0,
+            viewer?.ViewportWidth ?? 0);
+    }
+
+    private static ScrollViewer? FindScrollViewer(DependencyObject root)
+    {
+        if (root is ScrollViewer found)
+        {
+            return found;
+        }
+
+        var count = VisualTreeHelper.GetChildrenCount(root);
+        for (var index = 0; index < count; index++)
+        {
+            var viewer = FindScrollViewer(VisualTreeHelper.GetChild(root, index));
+            if (viewer != null)
+            {
+                return viewer;
+            }
+        }
+
+        return null;
     }
 
     private void ExportClicked(object sender, RoutedEventArgs e)
