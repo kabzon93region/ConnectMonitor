@@ -40,8 +40,8 @@ internal sealed class MainWindow : Window
 
     /// <summary>
     /// One row of the process dialog: the pid in a column of its own, then the name, then the
-    /// whole executable path. The row keeps the full text and the list scrolls sideways, so a
-    /// long path is readable instead of being cut at the window edge.
+    /// whole executable path. The path column takes the rest of the width and wraps its text,
+    /// so a long path is fully readable instead of being cut at the window edge.
     /// </summary>
     private static readonly DataTemplate ProcessRowTemplate = (DataTemplate)System.Windows.Markup.XamlReader.Parse(@"
 <DataTemplate xmlns=""http://schemas.microsoft.com/winfx/2006/xaml/presentation""
@@ -50,24 +50,13 @@ internal sealed class MainWindow : Window
     <Grid.ColumnDefinitions>
       <ColumnDefinition Width=""Auto"" />
       <ColumnDefinition Width=""Auto"" />
-      <ColumnDefinition Width=""Auto"" />
+      <ColumnDefinition Width=""*"" />
     </Grid.ColumnDefinitions>
-    <TextBlock Grid.Column=""0"" Text=""{Binding Pid}"" Width=""64"" TextAlignment=""Right"" Margin=""0,0,12,0"" />
+    <TextBlock Grid.Column=""0"" Text=""{Binding Pid}"" MinWidth=""76"" TextAlignment=""Right"" Margin=""0,0,12,0"" />
     <TextBlock Grid.Column=""1"" Text=""{Binding Name}"" MinWidth=""200"" Margin=""0,0,12,0"" />
-    <TextBlock Grid.Column=""2"" Text=""{Binding Path}"" ToolTip=""{Binding Path}"" />
+    <TextBlock Grid.Column=""2"" Text=""{Binding Path}"" TextWrapping=""Wrap"" ToolTip=""{Binding Path}"" />
   </Grid>
 </DataTemplate>");
-
-    /// <summary>
-    /// A non-virtualizing stack for the process list: the stock panel measures every row with
-    /// the width of the window, which is what cut long paths at the right edge.
-    /// </summary>
-    private static readonly ItemsPanelTemplate PlainStackPanelTemplate = (ItemsPanelTemplate)System.Windows.Markup.XamlReader.Parse(@"
-<ItemsPanelTemplate xmlns=""http://schemas.microsoft.com/winfx/2006/xaml/presentation""
-                    xmlns:x=""http://schemas.microsoft.com/winfx/2006/xaml"">
-  <StackPanel />
-</ItemsPanelTemplate>");
-
     private readonly bool _elevated;
     private readonly MonitorController _controller;
     private readonly DispatcherTimer _timer;
@@ -651,56 +640,140 @@ internal sealed class MainWindow : Window
     }
 
     /// <summary>
-    /// The process list of the dialog. Built in one place so the self-test lays out exactly
-    /// the control the owner sees.
+    /// The process list of the dialog. A long path wraps inside the row instead of running
+    /// past the window edge or hiding behind a sideways scroll: whatever the window width,
+    /// the whole path is on screen.
     /// </summary>
-    private static ListBox CreateProcessList()
+    internal static ListBox CreateProcessList()
     {
         var list = new ListBox
         {
             FontFamily = new FontFamily("Consolas"),
-            // The stock list stacks its rows in a virtualizing panel that gives every row the
-            // width of the window, and the path is then cut at the edge. A plain panel lets a
-            // row take its full width and the list scrolls sideways instead.
-            ItemsPanel = PlainStackPanelTemplate,
-            HorizontalContentAlignment = HorizontalAlignment.Left,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
             ItemTemplate = ProcessRowTemplate,
         };
-        ScrollViewer.SetHorizontalScrollBarVisibility(list, ScrollBarVisibility.Auto);
-        ScrollViewer.SetCanContentScroll(list, false);
+        ScrollViewer.SetHorizontalScrollBarVisibility(list, ScrollBarVisibility.Disabled);
         return list;
     }
 
     /// <summary>
-    /// Lays the real list out at a narrow width without showing it and reports three facts
-    /// that keep a long path readable: the list scrolls by pixels, its rows are stacked by a
-    /// plain panel instead of the virtualizing one that hands every row the window width, and
-    /// the widest row is really wider than the viewport.
+    /// Lays the real list out at a narrow width without showing it and reports what a long path
+    /// does there: it must wrap, nothing may stick out of its text block, and the row must grow
+    /// taller than one line. This is the check the owner's screenshot failed.
     /// </summary>
-    internal static (bool PixelScrolling, bool PlainPanel, double Extent, double Viewport) MeasureProcessList()
+    internal static (bool Wraps, bool FitsWidth, double PathWidth, double RowHeight) MeasureProcessList(double width = 460)
     {
         var list = CreateProcessList();
         var path = @"C:\Program Files\Google\Chrome\Application\chrome.exe";
         list.Items.Add(new ProcessItem(new ProcessRow(4242, 1, "chrome.exe", path, null)));
 
-        var host = new Grid { Width = 400, Height = 300 };
-        host.Children.Add(list);
-        host.Measure(new Size(400, 300));
-        host.Arrange(new Rect(0, 0, 400, 300));
+        var host = new Border { Width = width, Height = 240, Background = SurfaceBrush, Child = list, Resources = ThemeResources() };
+        host.Measure(new Size(width, 240));
+        host.Arrange(new Rect(0, 0, width, 240));
         host.UpdateLayout();
 
-        var viewer = FindScrollViewer(list);
-        var panel = list.ItemsPanel?.LoadContent() as Panel;
+        var item = FindFirst<ListBoxItem>(list);
+        var block = item == null ? null : FindPathText(item);
+        if (item == null || block == null)
+        {
+            return (false, false, 0, 0);
+        }
+
         return (
-            ScrollViewer.GetCanContentScroll(list) == false,
-            panel is StackPanel,
-            viewer?.ExtentWidth ?? 0,
-            viewer?.ViewportWidth ?? 0);
+            block.TextWrapping == TextWrapping.Wrap,
+            block.ActualWidth + 0.5 >= block.DesiredSize.Width,
+            block.ActualWidth,
+            item.ActualHeight);
     }
 
-    private static ScrollViewer? FindScrollViewer(DependencyObject root)
+    private static TextBlock? FindPathText(DependencyObject root)
     {
-        if (root is ScrollViewer found)
+        var blocks = new List<TextBlock>();
+        Collect(root, blocks);
+        TextBlock? widest = null;
+        foreach (var block in blocks)
+        {
+            if (widest == null || block.Text.Length > widest.Text.Length)
+            {
+                widest = block;
+            }
+        }
+
+        return widest;
+    }
+
+    /// <summary>The theme resources, so a preview can be laid out outside the window.</summary>
+    internal static ResourceDictionary ThemeResources()
+    {
+        return CreateThemeResources();
+    }
+
+    /// <summary>
+    /// The real process list with sample rows in a fixed-size frame, without a window. Used by
+    /// <c>--render-check</c> to judge the row layout from a picture.
+    /// </summary>
+    internal static FrameworkElement BuildProcessListHarness(IReadOnlyList<ProcessRow> rows, double width, double height)
+    {
+        var list = CreateProcessList();
+        foreach (var row in rows)
+        {
+            list.Items.Add(new ProcessItem(row));
+        }
+
+        return new Border
+        {
+            Background = SurfaceBrush,
+            Width = width,
+            Height = height,
+            Resources = ThemeResources(),
+            Child = list,
+        };
+    }
+
+    /// <summary>Measured widths of one row: the numbers that tell whether a path is cut.</summary>
+    internal static string DescribeProcessListLayout(FrameworkElement host)
+    {
+        var lines = new List<string>();
+        var list = FindFirst<ListBox>(host);
+        if (list == null)
+        {
+            return "layout: the list was not built";
+        }
+
+        var viewer = FindFirst<ScrollViewer>(list);
+        lines.Add("list actual=" + Number(list.ActualWidth) + " extent=" + Number(viewer?.ExtentWidth ?? 0)
+            + " viewport=" + Number(viewer?.ViewportWidth ?? 0));
+        var item = FindFirst<ListBoxItem>(list);
+        if (item == null)
+        {
+            lines.Add("layout: no row was generated");
+            return string.Join(Environment.NewLine, lines);
+        }
+
+        lines.Add("row actual=" + Number(item.ActualWidth) + " height=" + Number(item.ActualHeight));
+        var blocks = new List<TextBlock>();
+        Collect(item, blocks);
+        foreach (var block in blocks)
+        {
+            lines.Add("text=\"" + block.Text + "\" actual=" + Number(block.ActualWidth)
+                + " desired=" + Number(block.DesiredSize.Width)
+                + " height=" + Number(block.ActualHeight)
+                + " wrap=" + block.TextWrapping
+                + " clipped=" + (block.ActualWidth + block.Margin.Left + block.Margin.Right + 0.5 < block.DesiredSize.Width));
+        }
+
+        return string.Join(Environment.NewLine, lines);
+    }
+
+    private static string Number(double value)
+    {
+        return value.ToString("0.0", CultureInfo.InvariantCulture);
+    }
+
+    private static T? FindFirst<T>(DependencyObject root)
+        where T : DependencyObject
+    {
+        if (root is T found)
         {
             return found;
         }
@@ -708,16 +781,29 @@ internal sealed class MainWindow : Window
         var count = VisualTreeHelper.GetChildrenCount(root);
         for (var index = 0; index < count; index++)
         {
-            var viewer = FindScrollViewer(VisualTreeHelper.GetChild(root, index));
-            if (viewer != null)
+            var child = FindFirst<T>(VisualTreeHelper.GetChild(root, index));
+            if (child != null)
             {
-                return viewer;
+                return child;
             }
         }
 
         return null;
     }
 
+    private static void Collect(DependencyObject root, List<TextBlock> blocks)
+    {
+        if (root is TextBlock block)
+        {
+            blocks.Add(block);
+        }
+
+        var count = VisualTreeHelper.GetChildrenCount(root);
+        for (var index = 0; index < count; index++)
+        {
+            Collect(VisualTreeHelper.GetChild(root, index), blocks);
+        }
+    }
     private void ExportClicked(object sender, RoutedEventArgs e)
     {
         var dialog = new SaveFileDialog

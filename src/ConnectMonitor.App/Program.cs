@@ -1,7 +1,12 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
 using System.Linq;
 using System.Windows;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using ConnectMonitor.Core;
 
 namespace ConnectMonitor.App;
 
@@ -12,12 +17,15 @@ namespace ConnectMonitor.App;
 /// without administrator rights, like <c>run.cmd limited</c> of the Python version.
 /// <c>--self-test</c> builds the window without showing it and exits, so a broken theme or
 /// control template fails as a code instead of a blank screen.
+/// <c>--render-check &lt;file.png&gt;</c> draws the real process list into a picture without
+/// showing a window, so the layout can be looked at and measured while developing.
 /// </summary>
 internal static class Program
 {
     private const string ElevatedMarker = "--elevated";
     private const string LimitedMarker = "--limited";
     private const string SelfTestMarker = "--self-test";
+    private const string RenderCheckMarker = "--render-check";
 
     [STAThread]
     public static int Main(string[] args)
@@ -25,6 +33,11 @@ internal static class Program
         if (args.Any(argument => string.Equals(argument, SelfTestMarker, StringComparison.OrdinalIgnoreCase)))
         {
             return SelfTest();
+        }
+
+        if (args.Any(argument => string.Equals(argument, RenderCheckMarker, StringComparison.OrdinalIgnoreCase)))
+        {
+            return RenderCheck(args);
         }
 
         var alreadyRelaunched = args.Any(argument => string.Equals(argument, ElevatedMarker, StringComparison.OrdinalIgnoreCase));
@@ -43,10 +56,73 @@ internal static class Program
     }
 
     /// <summary>
+    /// Draws the process list at a fixed size into a PNG and prints the measured widths, so the
+    /// layout can be judged from the picture instead of from a guess.
+    /// </summary>
+    private static int RenderCheck(string[] args)
+    {
+        const double Height = 420;
+        try
+        {
+            var path = Path.Combine(Path.GetTempPath(), "connectmonitor-list.png");
+            for (var index = 0; index < args.Length - 1; index++)
+            {
+                if (string.Equals(args[index], RenderCheckMarker, StringComparison.OrdinalIgnoreCase))
+                {
+                    path = args[index + 1];
+                    break;
+                }
+            }
+
+            var rows = new List<ProcessRow>
+            {
+                new(5888, 1, "AdjustService.exe", @"C:\Program Files (x86)\Gigabyte\AppCenter\AdjustService.exe", null),
+                new(13616, 1, "ApplicationFrameHost.exe", @"C:\Windows\System32\ApplicationFrameHost.exe", null),
+                new(25464, 1, "bash.exe", @"C:\Program Files\Git\bin\bash.exe", null),
+                new(51412, 1, "bash.exe", null, null),
+                new(1044, 1, "chrome.exe", @"C:\Program Files\Google\Chrome\Application\chrome.exe", null),
+                new(2168, 1, "chrome.exe", @"C:\Program Files\Google\Chrome\Application\chrome.exe", null),
+            };
+
+            var application = new Application();
+            foreach (var width in new[] { 860.0, 460.0 })
+            {
+                var host = MainWindow.BuildProcessListHarness(rows, width, Height);
+                host.Measure(new Size(width, Height));
+                host.Arrange(new Rect(0, 0, width, Height));
+                host.UpdateLayout();
+
+                Console.Error.WriteLine("width=" + width.ToString("0", CultureInfo.InvariantCulture));
+                Console.Error.WriteLine(MainWindow.DescribeProcessListLayout(host));
+
+                var bitmap = new RenderTargetBitmap((int)width, (int)Height, 96, 96, PixelFormats.Pbgra32);
+                bitmap.Render(host);
+                var encoder = new PngBitmapEncoder();
+                encoder.Frames.Add(BitmapFrame.Create(bitmap));
+                var file = width > 800 ? path : Path.Combine(Path.GetDirectoryName(path) ?? ".", "list-narrow.png");
+                using (var stream = File.Create(file))
+                {
+                    encoder.Save(stream);
+                }
+
+                Console.Error.WriteLine("render: " + file);
+            }
+
+            application.Shutdown();
+            return 0;
+        }
+        catch (Exception exception)
+        {
+            Console.Error.WriteLine("render-check failed: " + exception);
+            return 1;
+        }
+    }
+
+    /// <summary>
     /// Builds the window without showing it: brushes, implicit styles and the control templates
     /// are applied here, so their mistakes surface as exit code 1 instead of on the screen. The
-    /// process list is also laid out headless: a long executable path must make the row wider
-    /// than the window, otherwise the path is cut and the owner sees a trimmed list again.
+    /// process list is also laid out headless at a narrow width: a long executable path must
+    /// wrap inside its column and leave nothing cut, otherwise the owner sees a trimmed list.
     /// </summary>
     private static int SelfTest()
     {
@@ -58,18 +134,18 @@ internal static class Program
 
             var list = MainWindow.MeasureProcessList();
             Console.Error.WriteLine(
-                "self-test: process list pixel-scrolling="
-                + list.PixelScrolling
-                + " plain-panel="
-                + list.PlainPanel
-                + " extent="
-                + list.Extent.ToString("0.0", CultureInfo.InvariantCulture)
-                + " viewport="
-                + list.Viewport.ToString("0.0", CultureInfo.InvariantCulture));
-            if (!list.PixelScrolling || !list.PlainPanel || list.Viewport <= 0 || list.Extent <= list.Viewport)
+                "self-test: process row wraps="
+                + list.Wraps
+                + " fits-width="
+                + list.FitsWidth
+                + " path-width="
+                + list.PathWidth.ToString("0.0", CultureInfo.InvariantCulture)
+                + " row-height="
+                + list.RowHeight.ToString("0.0", CultureInfo.InvariantCulture));
+            if (!list.Wraps || !list.FitsWidth || list.PathWidth <= 0 || list.RowHeight <= 20)
             {
                 Console.Error.WriteLine(
-                    "self-test failed: the process list would cut a long path (pixel-scrolling, plain panel and a wider row are all required)");
+                    "self-test failed: the process row would cut or hide a long path");
                 return 1;
             }
 
