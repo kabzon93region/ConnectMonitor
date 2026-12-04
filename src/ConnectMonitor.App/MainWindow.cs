@@ -636,7 +636,54 @@ internal sealed class MainWindow : Window
             }
         };
         Fill();
-        dialog.ShowDialog();
+        dialog.ContentRendered += (_, _) => ReportListLayout(dialog);
+
+        // The status line must keep the log path while the dialog is open, so the refresh that
+        // rewrites it from the controller pauses for the modal window.
+        _timer.Stop();
+        try
+        {
+            dialog.ShowDialog();
+        }
+        finally
+        {
+            _timer.Start();
+            Refresh();
+        }
+    }
+
+    /// <summary>
+    /// Writes the measured layout of the open dialog to a log and names the file in the status
+    /// line. The numbers say which element cut a path, and the assembly times show whether the
+    /// running copy is the one that was just built.
+    /// </summary>
+    private void ReportListLayout(Window dialog)
+    {
+        try
+        {
+            var path = Path.Combine(
+                Path.GetTempPath(),
+                "connectmonitor-list-layout-" + DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture) + ".log");
+            var lines = new List<string>
+            {
+                "dialog actual=" + Number(dialog.ActualWidth) + "x" + Number(dialog.ActualHeight)
+                    + " device=" + Number(dialog.Width) + "x" + Number(dialog.Height),
+            };
+            var assembly = typeof(MainWindow).Assembly;
+            var location = string.IsNullOrEmpty(assembly.Location) ? "location unavailable" : assembly.Location;
+            var written = string.IsNullOrEmpty(assembly.Location) || !File.Exists(assembly.Location)
+                ? "unknown"
+                : File.GetLastWriteTime(assembly.Location).ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+            lines.Add("assembly: " + location + " written " + written);
+            lines.Add("process: " + (Environment.ProcessPath ?? "unknown"));
+            lines.Add(DescribeProcessListLayout(dialog));
+            File.WriteAllLines(path, lines, JournalExport.Utf8);
+            SetStatus("List All: layout log " + path);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            SetStatus("List All: layout log failed: " + exception.Message);
+        }
     }
 
     /// <summary>
@@ -730,7 +777,10 @@ internal sealed class MainWindow : Window
         };
     }
 
-    /// <summary>Measured widths of one row: the numbers that tell whether a path is cut.</summary>
+    /// <summary>
+    /// Everything that decides whether a row shows its whole path: the sizes of the list, the
+    /// row and every text block, the wrapping mode and the clipping that actually happened.
+    /// </summary>
     internal static string DescribeProcessListLayout(FrameworkElement host)
     {
         var lines = new List<string>();
@@ -740,9 +790,17 @@ internal sealed class MainWindow : Window
             return "layout: the list was not built";
         }
 
+        var dpi = VisualTreeHelper.GetDpi(list);
+        lines.Add("dpi=" + Number(dpi.DpiScaleX) + "x" + Number(dpi.DpiScaleY));
         var viewer = FindFirst<ScrollViewer>(list);
-        lines.Add("list actual=" + Number(list.ActualWidth) + " extent=" + Number(viewer?.ExtentWidth ?? 0)
-            + " viewport=" + Number(viewer?.ViewportWidth ?? 0));
+        lines.Add("list actual=" + Number(list.ActualWidth) + "x" + Number(list.ActualHeight)
+            + " align=" + list.HorizontalContentAlignment
+            + " panel=" + (list.ItemsPanel?.LoadContent()?.GetType().Name ?? "none")
+            + " extent=" + Number(viewer?.ExtentWidth ?? 0)
+            + " viewport=" + Number(viewer?.ViewportWidth ?? 0)
+            + " hscroll=" + (viewer?.ComputedHorizontalScrollBarVisibility.ToString() ?? "none")
+            + " realized-panel=" + RealizedPanelName(list));
+        lines.Add("items=" + list.Items.Count.ToString(CultureInfo.InvariantCulture));
         var item = FindFirst<ListBoxItem>(list);
         if (item == null)
         {
@@ -750,24 +808,39 @@ internal sealed class MainWindow : Window
             return string.Join(Environment.NewLine, lines);
         }
 
-        lines.Add("row actual=" + Number(item.ActualWidth) + " height=" + Number(item.ActualHeight));
+        lines.Add("row actual=" + Number(item.ActualWidth) + "x" + Number(item.ActualHeight)
+            + " align=" + item.HorizontalContentAlignment);
         var blocks = new List<TextBlock>();
         Collect(item, blocks);
         foreach (var block in blocks)
         {
-            lines.Add("text=\"" + block.Text + "\" actual=" + Number(block.ActualWidth)
-                + " desired=" + Number(block.DesiredSize.Width)
-                + " height=" + Number(block.ActualHeight)
+            lines.Add("text=\"" + block.Text + "\""
+                + " actual=" + Number(block.ActualWidth) + "x" + Number(block.ActualHeight)
+                + " desired=" + Number(block.DesiredSize.Width) + "x" + Number(block.DesiredSize.Height)
                 + " wrap=" + block.TextWrapping
+                + " trim=" + block.TextTrimming
+                + " font=" + ((block.FontFamily?.Source) ?? "?") + "/" + Number(block.FontSize)
+                + " margin=" + block.Margin
                 + " clipped=" + (block.ActualWidth + block.Margin.Left + block.Margin.Right + 0.5 < block.DesiredSize.Width));
         }
 
         return string.Join(Environment.NewLine, lines);
     }
-
     private static string Number(double value)
     {
         return value.ToString("0.0", CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>The panel that actually stacks the rows, not the one asked for in the template.</summary>
+    private static string RealizedPanelName(ListBox list)
+    {
+        var presenter = FindFirst<ItemsPresenter>(list);
+        if (presenter == null || VisualTreeHelper.GetChildrenCount(presenter) == 0)
+        {
+            return "none";
+        }
+
+        return VisualTreeHelper.GetChild(presenter, 0).GetType().Name;
     }
 
     private static T? FindFirst<T>(DependencyObject root)
