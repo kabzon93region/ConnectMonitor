@@ -1,12 +1,14 @@
 # Publishes the C# window and reports the real size of what was produced.
 # Log: %TEMP%\connectmonitor-publish\publish-<timestamp>.log
 #
-# Self-contained single file needs the win-x64 runtime pack. When the pack is not on this
-# machine and nuget.org is not reachable from this console, the script says so instead of
-# reporting a half-published directory as a single-file build.
+# The self-contained single file needs the win-x64 runtime pack. It is downloaded from nuget.org
+# when it is not on this machine; the repository nuget.config clears every source, so the script
+# passes the source explicitly for this one build. When the download fails, the script says so
+# instead of reporting a half-published directory as a single-file build.
 param(
-    [string]$Output = "artifacts\connectmonitor\win-x64",
-    [switch]$FrameworkDependent
+    [string]$Output = "artifacts\connectmonitor-portable",
+    [switch]$FrameworkDependent,
+    [string]$Source = 'https://api.nuget.org/v3/index.json'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -34,13 +36,11 @@ else {
         (Join-Path $env:USERPROFILE '.nuget\packages\microsoft.netcore.app.runtime.win-x64')
     ) | Where-Object { Test-Path -LiteralPath $_ }
     if ($packed.Count -eq 0) {
-        Log ERROR 'the win-x64 runtime pack is not on this machine, and nuget.org is not reachable from this console'
-        Log ERROR 'a self-contained single file cannot be produced here: run this script on a machine with nuget access, or use -FrameworkDependent'
-        Log INFO ("result: BLOCKED, log={0}" -f $log)
-        exit 2
+        Log WARN ('the win-x64 runtime pack is not on this machine: restore downloads it from ' + $Source)
     }
-
-    Log INFO ('runtime pack found: ' + ($packed -join '; '))
+    else {
+        Log INFO ('runtime pack found: ' + ($packed -join '; '))
+    }
 }
 
 Log INFO '== stage 2/4: publish =='
@@ -60,7 +60,7 @@ if ($FrameworkDependent) {
     $arguments += @('-p:SelfContained=false')
 }
 else {
-    $arguments += @('-r', 'win-x64', '--self-contained', 'true')
+    $arguments += @('-r', 'win-x64', '--self-contained', 'true', '--source', $Source)
 }
 
 $diagnosticsLog = Join-Path $logDir 'msbuild-publish.log'

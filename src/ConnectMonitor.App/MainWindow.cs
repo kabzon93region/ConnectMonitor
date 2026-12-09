@@ -678,19 +678,19 @@ internal sealed class MainWindow : Window
     }
     /// <summary>
     /// Writes the measured layout of the open dialog to a log and returns its path or the reason
-    /// it could not be written. The numbers say which element cut a path, and the assembly time
-    /// shows whether the running copy is the one that was just built.
+    /// it could not be written. The numbers say which element cut a path, and the write time of
+    /// the program file shows whether the running copy is the one that was just built.
     /// </summary>
     private string ReportListLayout(Window dialog)
     {
+        var program = RunningFile();
         var text = string.Join(
             Environment.NewLine,
             new[]
             {
                 "dialog actual=" + Number(dialog.ActualWidth) + "x" + Number(dialog.ActualHeight)
                     + " device=" + Number(dialog.Width) + "x" + Number(dialog.Height),
-                "assembly: " + AssemblyLocation() + " written " + BuildStamp(),
-                "process: " + (Environment.ProcessPath ?? "unknown"),
+                "program: " + (program.Length == 0 ? "unknown" : program) + " written " + BuildStamp(),
                 DescribeProcessListLayout(dialog),
             });
 
@@ -735,13 +735,16 @@ internal sealed class MainWindow : Window
             "logs");
     }
 
-    private static string AssemblyLocation()
+    /// <summary>
+    /// The exe this process was started from. A one-file build keeps the assemblies inside the
+    /// exe, so naming the exe gives the same answer for a folder build and for a one-file build.
+    /// </summary>
+    private static string RunningFile()
     {
-        var assembly = typeof(MainWindow).Assembly;
-        return string.IsNullOrEmpty(assembly.Location) ? "location unavailable" : assembly.Location;
+        return Environment.ProcessPath ?? string.Empty;
     }
 
-    /// <summary>Write time of the running assembly: what a screenshot shows to spot a stale copy.</summary>
+    /// <summary>Write time of the running program: what a screenshot shows to spot a stale copy.</summary>
     private static string BuildStamp()
     {
         if (_buildStamp != null)
@@ -749,10 +752,10 @@ internal sealed class MainWindow : Window
             return _buildStamp;
         }
 
-        var location = typeof(MainWindow).Assembly.Location;
-        _buildStamp = string.IsNullOrEmpty(location) || !File.Exists(location)
+        var file = RunningFile();
+        _buildStamp = file.Length == 0 || !File.Exists(file)
             ? "unknown"
-            : File.GetLastWriteTime(location).ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
+            : File.GetLastWriteTime(file).ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
         return _buildStamp;
     }
 
