@@ -64,19 +64,33 @@ else {
 }
 
 $diagnosticsLog = Join-Path $logDir 'msbuild-publish.log'
+$errorLog = Join-Path $logDir 'msbuild-publish.err.log'
 Log INFO ('running: dotnet ' + ($arguments -join ' '))
 $watch = [System.Diagnostics.Stopwatch]::StartNew()
-Push-Location $root
-try {
-    & dotnet @arguments *>&1 | Tee-Object -FilePath $diagnosticsLog | ForEach-Object { Log INFO ('msbuild: ' + $_) }
-    $code = $LASTEXITCODE
+# dotnet writes warnings to stderr, and merging that into the pipeline with `*>&1` turns the
+# first one into a terminating error under $ErrorActionPreference = 'Stop'. The streams go to
+# files instead, and the exit code decides.
+$start = @{
+    FilePath = 'dotnet'
+    ArgumentList = $arguments
+    Wait = $true
+    PassThru = $true
+    NoNewWindow = $true
+    RedirectStandardOutput = $diagnosticsLog
+    RedirectStandardError = $errorLog
+    WorkingDirectory = $root
 }
-finally {
-    Pop-Location
+$process = Start-Process @start
+$code = $process.ExitCode
+foreach ($file in @($diagnosticsLog, $errorLog)) {
+    if (Test-Path -LiteralPath $file) {
+        Get-Content -LiteralPath $file | Where-Object { $_ -match 'error|warning|->' } | Select-Object -Last 40 | ForEach-Object { Log INFO ('msbuild: ' + $_) }
+    }
 }
 $watch.Stop()
+Log INFO ('msbuild output: {0}; stderr: {1}' -f $diagnosticsLog, $errorLog)
 if ($code -ne 0) {
-    Log ERROR ("publish failed with {0} after {1:F1} s; msbuild log={2}" -f $code, $watch.Elapsed.TotalSeconds, $diagnosticsLog)
+    Log ERROR ("publish failed with {0} after {1:F1} s; msbuild log={2}, errors={3}" -f $code, $watch.Elapsed.TotalSeconds, $diagnosticsLog, $errorLog)
     Log INFO ("result: FAIL, log={0}" -f $log)
     exit 2
 }
