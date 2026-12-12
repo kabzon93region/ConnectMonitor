@@ -75,7 +75,9 @@ $start = @{
     ArgumentList = $arguments
     Wait = $true
     PassThru = $true
-    NoNewWindow = $true
+    # Hidden, not NoNewWindow: a build started from a console-less parent (an agent, a shortcut)
+    # would otherwise open a console window of its own. The output goes to the files below.
+    WindowStyle = 'Hidden'
     RedirectStandardOutput = $diagnosticsLog
     RedirectStandardError = $errorLog
     WorkingDirectory = $root

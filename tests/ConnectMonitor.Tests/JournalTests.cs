@@ -424,6 +424,22 @@ public sealed class JournalTests
     }
 
     [Fact]
+    public void ExportHeaderNamesTheGivenVersion()
+    {
+        var journal = new Journal(new JournalOptions { Version = "5.2.1" }, clock: () => At);
+        journal.BeginSession("game.exe", TimeSpan.FromSeconds(1), true, true);
+
+        var text = journal.BuildExport(new ExportContext(
+            "game.exe",
+            Array.Empty<int>(),
+            "2026-11-30 15:00:00",
+            "2026-11-30 15:00:10",
+            journal.Statistics(active: 0, targetPids: 0, trackedPids: 0)));
+        var lines = text.Split('\n');
+
+        TestAssert.AreEqual("Connection Monitor v5.2.1 - session export", lines[0], "the header names the version it was given");
+    }
+    [Fact]
     public void ExportRepeatsTheWindowLines()
     {
         var journal = CreateJournal();
@@ -439,7 +455,7 @@ public sealed class JournalTests
             journal.Statistics(active: 1, targetPids: 1, trackedPids: 1)));
         var lines = text.Split('\n');
 
-        TestAssert.AreEqual("Connection Monitor v5.2 - session export", lines[0], "the header names the version");
+        TestAssert.AreEqual("Connection Monitor - session export", lines[0], "the header names no version when none was given");
         TestAssert.AreEqual("Process filter: game.exe", lines[1], "the header names the filter");
         TestAssert.AreEqual("Target PIDs seen: 42", lines[2], "the header lists the target pids");
         TestAssert.AreEqual("Session started: 2026-11-30 15:00:00", lines[3], "the header names the start");

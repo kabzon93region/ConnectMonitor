@@ -138,7 +138,7 @@ $arguments = @(
     "/DICON=$icon",
     $script
 )
-$compile = Start-Process -FilePath $makensis -ArgumentList $arguments -Wait -PassThru -NoNewWindow -RedirectStandardOutput $compileOut -RedirectStandardError $compileErr
+$compile = Start-Process -FilePath $makensis -ArgumentList $arguments -Wait -PassThru -WindowStyle Hidden -RedirectStandardOutput $compileOut -RedirectStandardError $compileErr
 $code = $compile.ExitCode
 $stopwatch.Stop()
 foreach ($file in @($compileOut, $compileErr)) {
@@ -195,7 +195,7 @@ function Wait-File([string]$path, [int]$timeoutSeconds) {
 }
 
 Log INFO ('silent install into ' + $testTarget)
-$installProcess = Start-Process -FilePath $runner -ArgumentList '/S', ('/D=' + $testTarget) -Wait -PassThru
+$installProcess = Start-Process -FilePath $runner -ArgumentList '/S', ('/D=' + $testTarget) -Wait -PassThru -WindowStyle Hidden
 Log INFO ('setup exit=' + $installProcess.ExitCode)
 if ($installProcess.ExitCode -ne 0) { $failures++ }
 
@@ -229,7 +229,7 @@ $startMenu = Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\C
 if (Test-Path -LiteralPath $startMenu) { Log INFO 'start menu shortcut created' } else { Log ERROR 'the start menu shortcut is missing'; $failures++ }
 
 Log INFO 'silent uninstall'
-$uninstallProcess = Start-Process -FilePath $uninstaller -ArgumentList '/S' -Wait -PassThru
+$uninstallProcess = Start-Process -FilePath $uninstaller -ArgumentList '/S' -Wait -PassThru -WindowStyle Hidden
 Log INFO ('uninstall exit=' + $uninstallProcess.ExitCode)
 if ($uninstallProcess.ExitCode -ne 0) { $failures++ }
 Start-Sleep -Seconds 2
@@ -267,7 +267,7 @@ if (-not (Get-Process -Id $running.Id -ErrorAction SilentlyContinue)) {
 }
 else {
     Log INFO ('stand-in running, pid=' + $running.Id + ', name=' + (Get-Process -Id $running.Id).ProcessName)
-    $second = Start-Process -FilePath $runner -ArgumentList '/S', ('/D=' + $testTarget) -Wait -PassThru
+    $second = Start-Process -FilePath $runner -ArgumentList '/S', ('/D=' + $testTarget) -Wait -PassThru -WindowStyle Hidden
     Log INFO ('install over a running copy exit=' + $second.ExitCode)
     if ($second.ExitCode -ne 0) { $failures++ }
     Start-Sleep -Seconds 1
@@ -282,7 +282,7 @@ else {
 
     if (Test-Path -LiteralPath (Join-Path $testTarget 'ConnectMonitor.App.exe')) {
         Log INFO 'the program is installed after the running copy was closed'
-        $third = Start-Process -FilePath (Join-Path $testTarget 'Uninstall.exe') -ArgumentList '/S' -Wait -PassThru
+        $third = Start-Process -FilePath (Join-Path $testTarget 'Uninstall.exe') -ArgumentList '/S' -Wait -PassThru -WindowStyle Hidden
         Log INFO ('uninstall exit=' + $third.ExitCode)
         Start-Sleep -Seconds 2
         if (Test-Path -LiteralPath $testTarget) {

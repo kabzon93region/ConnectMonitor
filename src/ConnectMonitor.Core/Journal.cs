@@ -82,7 +82,7 @@ public sealed class JournalOptions
     public int MaxDedupeKeys { get; init; } = 4000;
 
     /// <summary>Version shown in the export header.</summary>
-    public string Version { get; init; } = "5.2";
+    public string Version { get; init; } = string.Empty;
 }
 
 /// <summary>Everything the export header needs, so the text is built from one place.</summary>
@@ -480,7 +480,7 @@ public sealed class Journal
 
         var lines = new List<string>
         {
-            "Connection Monitor v" + _options.Version + " - session export",
+            HeaderTitle(),
             "Process filter: " + (string.IsNullOrEmpty(context.ProcessFilter) ? "-" : context.ProcessFilter),
             "Target PIDs seen: " + (context.TargetPids.Count == 0
                 ? "-"
@@ -509,6 +509,22 @@ public sealed class Journal
         }
 
         return string.Join("\n", lines) + "\n";
+    }
+
+    /// <summary>
+    /// The first line of the export. The version comes from the caller, because the product version
+    /// is set once in the application project; a journal without one prints no version at all
+    /// instead of a stale number.
+    /// </summary>
+    private string HeaderTitle()
+    {
+        var title = "Connection Monitor";
+        if (!string.IsNullOrWhiteSpace(_options.Version))
+        {
+            title += " v" + _options.Version;
+        }
+
+        return title + " - session export";
     }
 
     private void ApplyUdp(ProcessTrack track, IReadOnlyList<UdpEndpoint> endpoints, List<JournalEntry> added)

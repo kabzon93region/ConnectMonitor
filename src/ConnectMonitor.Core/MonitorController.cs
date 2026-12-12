@@ -55,13 +55,14 @@ public sealed class MonitorController : IDisposable
         IProcessSnapshotSource processes,
         ISocketSnapshotSource sockets,
         Func<IEtwSource?>? traceFactory = null,
-        Func<DateTimeOffset>? clock = null)
+        Func<DateTimeOffset>? clock = null,
+        JournalOptions? journalOptions = null)
     {
         _processes = processes ?? throw new ArgumentNullException(nameof(processes));
         _sockets = sockets ?? throw new ArgumentNullException(nameof(sockets));
         _traceFactory = traceFactory;
         _clock = clock ?? (() => DateTimeOffset.Now);
-        Journal = new Journal(clock: _clock);
+        Journal = new Journal(options: journalOptions, clock: _clock);
         Journal.Appended += entry => _pending.Enqueue(entry);
     }
 

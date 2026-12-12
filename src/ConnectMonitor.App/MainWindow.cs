@@ -24,7 +24,6 @@ namespace ConnectMonitor.App;
 /// </summary>
 internal sealed class MainWindow : Window
 {
-    private const string AppTitle = "Connection Monitor 5.2";
     private const int MaxJournalCharacters = 400_000;
     private const int MaxShownPids = 5;
 
@@ -100,7 +99,7 @@ internal sealed class MainWindow : Window
     public MainWindow(bool elevated)
     {
         _elevated = elevated;
-        Title = AppTitle + (elevated ? " [ADMIN]" : " [limited - run as Admin]") + " - build " + BuildStamp();
+        Title = AppTitle() + (elevated ? " [ADMIN]" : " [limited - run as Admin]") + " - build " + BuildStamp();
         Icon = LoadWindowIcon();
         Width = 1020;
         Height = 720;
@@ -112,7 +111,8 @@ internal sealed class MainWindow : Window
         _controller = new MonitorController(
             new ProcessSnapshotSource(),
             new SocketSnapshotSource(),
-            () => new EtwSourceAdapter());
+            () => new EtwSourceAdapter(),
+            journalOptions: new JournalOptions { Version = ProductVersion() });
         _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
         _timer.Tick += (_, _) => Refresh();
         Loaded += (_, _) =>
@@ -736,6 +736,33 @@ internal sealed class MainWindow : Window
     private static string RunningFile()
     {
         return Environment.ProcessPath ?? string.Empty;
+    }
+
+    /// <summary>
+    /// The version as the program shows it: the project file sets it once and both the window title
+    /// and the export header follow, so a build never prints a stale number.
+    /// </summary>
+    internal static string ProductVersion()
+    {
+        var version = typeof(MainWindow).Assembly.GetName().Version;
+        if (version == null)
+        {
+            return string.Empty;
+        }
+
+        if (version.Revision > 0)
+        {
+            return version.ToString();
+        }
+
+        return version.Build >= 0 ? version.ToString(3) : version.ToString(2);
+    }
+
+    /// <summary>The window title: the product name with the version from the assembly.</summary>
+    private static string AppTitle()
+    {
+        var version = ProductVersion();
+        return version.Length == 0 ? "Connection Monitor" : "Connection Monitor " + version;
     }
 
     /// <summary>Write time of the running program: what a screenshot shows to spot a stale copy.</summary>
