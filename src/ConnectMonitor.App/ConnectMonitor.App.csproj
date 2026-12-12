@@ -5,7 +5,7 @@
     <TargetFramework>net10.0-windows</TargetFramework>
     <UseWPF>true</UseWPF>
     <RootNamespace>ConnectMonitor.App</RootNamespace>
-    <Version>5.2.0</Version>
+    <Version>5.2.1</Version>
     <AssemblyTitle>Connection Monitor</AssemblyTitle>
     <Product>Connection Monitor</Product>
     <Description>Shows the TCP connection attempts and the local UDP endpoints of a selected process.</Description>
