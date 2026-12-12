@@ -683,28 +683,7 @@ public sealed class MonitorSession : IDisposable
                 DrainEvents();
                 var snapshot = await _sockets.ReadAsync(request.IncludeUdp, token).ConfigureAwait(false);
 
-                // A snapshot can carry one readable table and one failed table; the failure is
-                // counted for that table only, and its rows from the other table stay usable.
-                if (snapshot.TcpFailed)
-                {
-                    _diagnostics.TcpSnapshotFailed(snapshot.Error ?? "TCP table failed");
-                }
-                else
-                {
-                    _diagnostics.TcpSnapshotSucceeded();
-                }
-
-                if (request.IncludeUdp)
-                {
-                    if (snapshot.UdpFailed)
-                    {
-                        _diagnostics.UdpSnapshotFailed(snapshot.Error ?? "UDP table failed");
-                    }
-                    else
-                    {
-                        _diagnostics.UdpSnapshotSucceeded();
-                    }
-                }
+                RecordSnapshot(snapshot, request.IncludeUdp);
 
                 var result = _journal.ApplySnapshot(tracked, snapshot, NameFor);
                 Interlocked.Exchange(ref _active, result.Active);
@@ -746,6 +725,37 @@ public sealed class MonitorSession : IDisposable
                     break;
                 }
             }
+        }
+    }
+
+    /// <summary>
+    /// Counts a snapshot that came back for the diagnostics of the session. A snapshot can carry
+    /// one readable table and one failed table; the failure is counted for that table only, and
+    /// its rows from the other table stay usable.
+    /// </summary>
+    private void RecordSnapshot(SocketSnapshot snapshot, bool includeUdp)
+    {
+        if (snapshot.TcpFailed)
+        {
+            _diagnostics.TcpSnapshotFailed(snapshot.Error ?? "TCP table failed");
+        }
+        else
+        {
+            _diagnostics.TcpSnapshotSucceeded();
+        }
+
+        if (!includeUdp)
+        {
+            return;
+        }
+
+        if (snapshot.UdpFailed)
+        {
+            _diagnostics.UdpSnapshotFailed(snapshot.Error ?? "UDP table failed");
+        }
+        else
+        {
+            _diagnostics.UdpSnapshotSucceeded();
         }
     }
 }

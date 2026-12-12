@@ -95,18 +95,7 @@ public sealed class SocketSnapshotSource : ISocketSnapshotSource
     /// </summary>
     public static IReadOnlyList<TcpConnection> ParseTcpTable(ReadOnlySpan<byte> table)
     {
-        if (table.Length < 4)
-        {
-            throw new SnapshotSourceException("TCP table is truncated: it has no row count");
-        }
-
-        var count = BinaryPrimitives.ReadUInt32LittleEndian(table);
-        var required = 4 + (long)count * TcpRowSize;
-        if (table.Length < required)
-        {
-            throw new SnapshotSourceException(
-                "TCP table is truncated: " + count + " rows need " + required + " bytes, got " + table.Length);
-        }
+        var count = ReadRowCount(table, TcpRowSize, "TCP");
 
         var rows = new List<TcpConnection>((int)count);
         for (var index = 0; index < count; index++)
@@ -127,18 +116,7 @@ public sealed class SocketSnapshotSource : ISocketSnapshotSource
     /// <summary>Local UDP endpoints: count header first, then address, port and owner pid.</summary>
     public static IReadOnlyList<UdpEndpoint> ParseUdpTable(ReadOnlySpan<byte> table)
     {
-        if (table.Length < 4)
-        {
-            throw new SnapshotSourceException("UDP table is truncated: it has no row count");
-        }
-
-        var count = BinaryPrimitives.ReadUInt32LittleEndian(table);
-        var required = 4 + (long)count * UdpRowSize;
-        if (table.Length < required)
-        {
-            throw new SnapshotSourceException(
-                "UDP table is truncated: " + count + " rows need " + required + " bytes, got " + table.Length);
-        }
+        var count = ReadRowCount(table, UdpRowSize, "UDP");
 
         var rows = new List<UdpEndpoint>((int)count);
         for (var index = 0; index < count; index++)
@@ -151,6 +129,28 @@ public sealed class SocketSnapshotSource : ISocketSnapshotSource
         }
 
         return rows;
+    }
+
+    /// <summary>
+    /// Row count of a table that starts with a four byte count, and the check that the buffer
+    /// holds every row of that count. The protocol name only names the failure.
+    /// </summary>
+    private static uint ReadRowCount(ReadOnlySpan<byte> table, int rowSize, string protocol)
+    {
+        if (table.Length < 4)
+        {
+            throw new SnapshotSourceException(protocol + " table is truncated: it has no row count");
+        }
+
+        var count = BinaryPrimitives.ReadUInt32LittleEndian(table);
+        var required = 4 + (long)count * rowSize;
+        if (table.Length < required)
+        {
+            throw new SnapshotSourceException(
+                protocol + " table is truncated: " + count + " rows need " + required + " bytes, got " + table.Length);
+        }
+
+        return count;
     }
 
     /// <summary>Port from the low two bytes of a network-order DWORD.</summary>

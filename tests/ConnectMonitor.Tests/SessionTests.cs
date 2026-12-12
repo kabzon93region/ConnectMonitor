@@ -195,6 +195,34 @@ public sealed class SessionTests
     }
 
     [Fact]
+    public void SnapshotWithoutUdpCountsOnlyTheTcpTable()
+    {
+        var journal = new Journal(clock: () => SessionStart);
+        // The source reports a UDP failure, but UDP was not requested: it must not be counted
+        // and must not reach the journal.
+        var sockets = new FakeSockets(_ => new SocketSnapshot(Array.Empty<TcpConnection>(), Array.Empty<UdpEndpoint>(), null)
+        {
+            TcpFailed = false,
+            UdpFailed = true,
+        });
+        var session = NewSession(journal, new Diagnostics(), sockets);
+        session.Start(Request() with { IncludeUdp = false });
+        WaitUntil(() => session.Cycles >= 1, "the snapshot was applied");
+
+        var snapshot = session.Diagnostics;
+        TestAssert.AreEqual(1L, snapshot.TcpSnapshots, "an empty but readable TCP table is a success");
+        TestAssert.AreEqual(0L, snapshot.TcpFailures, "the TCP table did not fail");
+        TestAssert.AreEqual(0L, snapshot.UdpSnapshots, "the UDP table was not requested");
+        TestAssert.AreEqual(0L, snapshot.UdpFailures, "a UDP failure is not counted when UDP was not requested");
+        TestAssert.IsFalse(
+            journal.Entries.Any(entry => entry.Kind == JournalKind.Error),
+            "nothing is written about a table that was not requested");
+
+        session.StopAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+        session.Dispose();
+    }
+
+    [Fact]
     public void RestartStartsFromAnEmptyJournal()
     {
         var journal = new Journal(clock: () => SessionStart);

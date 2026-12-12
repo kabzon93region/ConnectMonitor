@@ -467,13 +467,7 @@ internal sealed class MainWindow : Window
 
     private void AppendLines(IReadOnlyList<JournalEntry> lines)
     {
-        var builder = new System.Text.StringBuilder();
-        foreach (var line in lines)
-        {
-            builder.Append(line.ToDisplayLine()).Append('\n');
-        }
-
-        _journal.AppendText(builder.ToString());
+        _journal.AppendText(BuildJournalText(lines));
         TrimJournalText();
         _journal.ScrollToEnd();
     }
@@ -1028,15 +1022,25 @@ internal sealed class MainWindow : Window
         // One atomic copy of the journal and the queue: a line added meanwhile is either in
         // the copy or arrives as the next delta, so the text matches the export exactly.
         var entries = _controller.TakeJournalSnapshot();
+        _journal.Text = BuildJournalText(entries);
+        TrimJournalText();
+        _journal.ScrollToEnd();
+    }
+
+    /// <summary>
+    /// Text of the given journal lines: one display line each, every one closed by a newline.
+    /// Both the appended batch and the rebuilt journal come from here, so the two paths cannot
+    /// drift apart when the line format changes.
+    /// </summary>
+    private static string BuildJournalText(IReadOnlyList<JournalEntry> entries)
+    {
         var builder = new System.Text.StringBuilder();
         foreach (var entry in entries)
         {
             builder.Append(entry.ToDisplayLine()).Append('\n');
         }
 
-        _journal.Text = builder.ToString();
-        TrimJournalText();
-        _journal.ScrollToEnd();
+        return builder.ToString();
     }
 
     private void TrimJournalText()

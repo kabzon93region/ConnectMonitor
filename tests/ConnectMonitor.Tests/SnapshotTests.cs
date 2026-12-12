@@ -206,6 +206,32 @@ public sealed class SnapshotTests
     }
 
     [Fact]
+    public void TcpTableWithoutARowCountIsAnError()
+    {
+        var exception = TestAssert.Throws<SnapshotSourceException>(
+            () => SocketSnapshotSource.ParseTcpTable(new byte[3]),
+            "a header shorter than four bytes must fail");
+
+        TestAssert.IsTrue(
+            exception.Message.Contains("no row count", StringComparison.Ordinal),
+            "the failure says the row count is missing: " + exception.Message);
+    }
+
+    [Fact]
+    public void TcpTableIgnoresTrailingBytesAfterTheRows()
+    {
+        // The API reports the allocated size, so the buffer can be longer than the rows in it.
+        var table = TcpTable(TcpRow(5, Loopback, 50374, RemoteAddress, 443, 42));
+        var padded = table.Concat(new byte[32]).ToArray();
+
+        var rows = SocketSnapshotSource.ParseTcpTable(padded);
+
+        TestAssert.AreEqual(1, rows.Count, "the reported row count decides how many rows are real");
+        TestAssert.AreEqual(42, rows[0].Pid, "the row before the padding is read");
+        TestAssert.AreEqual(50374, rows[0].LocalPort, "the local port survives the padding");
+    }
+
+    [Fact]
     public void UdpTableKeepsLocalEndpointAndOwner()
     {
         var table = UdpTable(Udp(Loopback, 5353, 77));
@@ -235,6 +261,26 @@ public sealed class SnapshotTests
         TestAssert.Throws<SnapshotSourceException>(
             () => SocketSnapshotSource.ParseUdpTable(Array.Empty<byte>()),
             "a table without a row count must fail");
+
+        var shortHeader = TestAssert.Throws<SnapshotSourceException>(
+            () => SocketSnapshotSource.ParseUdpTable(new byte[3]),
+            "a header shorter than four bytes must fail");
+        TestAssert.IsTrue(
+            shortHeader.Message.Contains("no row count", StringComparison.Ordinal),
+            "the failure says the row count is missing: " + shortHeader.Message);
+    }
+
+    [Fact]
+    public void UdpTableIgnoresTrailingBytesAfterTheRows()
+    {
+        var table = UdpTable(Udp(Loopback, 5353, 77));
+        var padded = table.Concat(new byte[16]).ToArray();
+
+        var rows = SocketSnapshotSource.ParseUdpTable(padded);
+
+        TestAssert.AreEqual(1, rows.Count, "the reported row count decides how many endpoints are real");
+        TestAssert.AreEqual(77, rows[0].Pid, "the endpoint before the padding is read");
+        TestAssert.AreEqual(5353, rows[0].LocalPort, "the port survives the padding");
     }
 
     [Fact]
